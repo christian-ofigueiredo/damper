@@ -132,16 +132,7 @@ final class DamperMCPServer {
                 ? .enabled
                 : (rawHelperStatus == .notFound && !DamperHelperClient.isRunningInsideAppBundle ? .notRegistered : rawHelperStatus)
 
-            let totalW: Double
-            if batt.isDischarging && batt.dischargeWatts > 0.5 {
-                totalW = batt.dischargeWatts
-            } else if let sysW = smcSnap.systemPowerWatts, sysW > 0.5 {
-                totalW = sysW
-            } else if let dcW = smcSnap.dcInWatts, dcW > 0.5 {
-                totalW = dcW
-            } else {
-                totalW = soc.gpuWatts
-            }
+            let totalW = SystemSnapshotEngine.computeTotalPowerWatts(battery: batt, smc: smcSnap, gpuWatts: soc.gpuWatts)
 
             struct MCPStatus: Encodable {
                 let timestamp: Date

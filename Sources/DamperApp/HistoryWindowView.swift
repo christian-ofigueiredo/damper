@@ -203,37 +203,39 @@ final class HistoryWindowModel {
         isLoading = true
 
         queryQueue.async { [weak self] in
-            let since = Date().addingTimeInterval(-selectedRange.seconds)
-            let dbURL = HistoryStore.defaultDatabaseURL(dataDir: dir)
-            let liveMem = MemoryReader.read()
-            guard let store = try? HistoryStore(url: dbURL) else {
-                Task { @MainActor [weak self] in
-                    self?.currentMemory = liveMem
-                    self?.isLoading = false
+            autoreleasepool {
+                let since = Date().addingTimeInterval(-selectedRange.seconds)
+                let dbURL = HistoryStore.defaultDatabaseURL(dataDir: dir)
+                let liveMem = MemoryReader.read()
+                guard let store = try? HistoryStore(url: dbURL) else {
+                    Task { @MainActor [weak self] in
+                        self?.currentMemory = liveMem
+                        self?.isLoading = false
+                    }
+                    return
                 }
-                return
-            }
 
-            let sum = (try? store.periodSummary(since: since))
-                ?? PeriodSummary(sampleCount: 0, totalWattHours: 0, avgWatts: 0, peakWatts: 0, spikeCount: 0, sleepEventCount: 0, totalSleepPercentDrop: 0)
-            let series = (try? store.powerTimeline(since: since, maxPoints: selectedRange.maxTimelinePoints)) ?? []
-            let apps = (try? store.topConsumers(since: since, limit: 20, sortBy: "energy")) ?? []
-            let memApps = (try? store.topConsumers(since: since, limit: 20, sortBy: "memory")) ?? []
-            let sp = (try? store.recentSpikes(since: since, limit: 40)) ?? []
-            let sl = (try? store.recentSleepEvents(since: since, limit: 30)) ?? []
-            let acts = (try? store.recentInterventions(limit: 40)) ?? []
+                let sum = (try? store.periodSummary(since: since))
+                    ?? PeriodSummary(sampleCount: 0, totalWattHours: 0, avgWatts: 0, peakWatts: 0, spikeCount: 0, sleepEventCount: 0, totalSleepPercentDrop: 0)
+                let series = (try? store.powerTimeline(since: since, maxPoints: selectedRange.maxTimelinePoints)) ?? []
+                let apps = (try? store.topConsumers(since: since, limit: 20, sortBy: "energy")) ?? []
+                let memApps = (try? store.topConsumers(since: since, limit: 20, sortBy: "memory")) ?? []
+                let sp = (try? store.recentSpikes(since: since, limit: 40)) ?? []
+                let sl = (try? store.recentSleepEvents(since: since, limit: 30)) ?? []
+                let acts = (try? store.recentInterventions(limit: 40)) ?? []
 
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.currentMemory = liveMem
-                self.summary = sum
-                self.timeline = series
-                self.consumers = apps
-                self.memoryConsumers = memApps
-                self.spikes = sp
-                self.sleepEvents = sl
-                self.interventions = acts
-                self.isLoading = false
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.currentMemory = liveMem
+                    self.summary = sum
+                    self.timeline = series
+                    self.consumers = apps
+                    self.memoryConsumers = memApps
+                    self.spikes = sp
+                    self.sleepEvents = sl
+                    self.interventions = acts
+                    self.isLoading = false
+                }
             }
         }
     }
@@ -269,6 +271,12 @@ struct HistoryWindowView: View {
             if !historyModel.isCheckMode {
                 historyModel.reload()
             }
+        }
+        .onChange(of: historyModel.range) { _, _ in
+            hoveredDate = nil
+        }
+        .onChange(of: historyModel.chartMode) { _, _ in
+            hoveredDate = nil
         }
     }
 
@@ -411,6 +419,8 @@ struct HistoryWindowView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 } else if historyModel.chartMode == .power {
                     HStack(spacing: 12) {
                         legendDot("Total W", color: .orange)
@@ -419,6 +429,7 @@ struct HistoryWindowView: View {
                     }
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 } else {
                     HStack(spacing: 12) {
                         legendDot("Used GB", color: .blue)
@@ -427,8 +438,10 @@ struct HistoryWindowView: View {
                     }
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
             }
+            .frame(height: 24)
 
             if historyModel.chartMode == .power {
                 powerChartsBody
@@ -511,7 +524,9 @@ struct HistoryWindowView: View {
                     }
                 }
             }
-            .chartXSelection(value: $hoveredDate)
+            .chartOverlay { proxy in
+                chartScrubOverlay(proxy: proxy)
+            }
             .frame(height: 120)
             .transaction { $0.animation = nil }
 
@@ -569,7 +584,9 @@ struct HistoryWindowView: View {
                         .font(.system(size: 10))
                 }
             }
-            .chartXSelection(value: $hoveredDate)
+            .chartOverlay { proxy in
+                chartScrubOverlay(proxy: proxy)
+            }
             .frame(height: 76)
             .transaction { $0.animation = nil }
         } else {
@@ -648,7 +665,9 @@ struct HistoryWindowView: View {
                     }
                 }
             }
-            .chartXSelection(value: $hoveredDate)
+            .chartOverlay { proxy in
+                chartScrubOverlay(proxy: proxy)
+            }
             .frame(height: 120)
             .transaction { $0.animation = nil }
 
@@ -706,7 +725,9 @@ struct HistoryWindowView: View {
                         .font(.system(size: 10))
                 }
             }
-            .chartXSelection(value: $hoveredDate)
+            .chartOverlay { proxy in
+                chartScrubOverlay(proxy: proxy)
+            }
             .frame(height: 76)
             .transaction { $0.animation = nil }
         } else {
@@ -721,6 +742,45 @@ struct HistoryWindowView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
+        }
+    }
+
+    @ViewBuilder
+    private func chartScrubOverlay(proxy: ChartProxy) -> some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(Color.clear)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let loc):
+                        updateHoveredDate(at: loc, proxy: proxy, geo: geo)
+                    case .ended:
+                        hoveredDate = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            updateHoveredDate(at: value.location, proxy: proxy, geo: geo)
+                        }
+                        .onEnded { _ in
+                            hoveredDate = nil
+                        }
+                )
+        }
+    }
+
+    private func updateHoveredDate(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) {
+        guard let plotFrame = proxy.plotFrame else { return }
+        let origin = geo[plotFrame].origin
+        let xInPlot = location.x - origin.x
+        guard xInPlot >= 0, xInPlot <= proxy.plotSize.width else {
+            hoveredDate = nil
+            return
+        }
+        if let date: Date = proxy.value(atX: xInPlot) {
+            hoveredDate = date
         }
     }
 
@@ -792,7 +852,7 @@ struct HistoryWindowView: View {
                     : max(1.0, activeRows.first?.peakMemoryMB ?? 1.0)
 
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(Array(activeRows.enumerated()), id: \.element.groupID) { idx, row in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 8) {
@@ -901,7 +961,7 @@ struct HistoryWindowView: View {
             .padding(.top, 12)
 
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     switch historyModel.rightTab {
                     case .spikes:
                         if historyModel.spikes.isEmpty {
@@ -1047,13 +1107,6 @@ struct HistoryWindowView: View {
     }
 
     private func friendlyLabel(_ raw: String) -> String {
-        switch raw {
-        case "com.apple.WebKit.WebContent": return "WebKit Content"
-        case "com.apple.WebKit.GPU": return "WebKit GPU"
-        case "com.apple.WebKit.Networking": return "WebKit Network"
-        case "spotlightknowledged.updater": return "Spotlight Knowledge"
-        case "logioptionsplus_agent": return "Logi Options+ Agent"
-        default: return raw
-        }
+        AppGrouper.friendlyDisplayName(for: raw)
     }
 }

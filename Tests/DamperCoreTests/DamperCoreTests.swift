@@ -660,4 +660,60 @@ struct DamperCoreTests {
         #expect(byMem[0].displayName == "BigRAMApp")
         #expect(abs(byMem[0].peakMemoryMB - 6144.0) < 1.0)
     }
+
+    @Test("AC power with minor battery supplement uses SMC total power and never reports 1.4 W on battery")
+    func acPowerWithBatterySupplement() {
+        let now = Date()
+        let batt = BatterySnapshot(
+            timestamp: now, present: true, percent: 78,
+            rawCurrentMAh: 5900, rawMaxMAh: 7961, designMAh: 8694, healthPercent: 91.6,
+            cycleCount: 82, voltageVolts: 12.06, amperageAmps: -0.113, watts: -1.36,
+            externalConnected: true, isCharging: false, adapterWatts: 60,
+            minutesRemaining: 2185, temperatureCelsius: 33.0
+        )
+        let smc = SMCPowerSnapshot(
+            available: true, systemPowerWatts: 57.22, dcInWatts: 59.28,
+            cpuPackageWatts: nil, readKeys: ["PSTR": 57.22, "PDTR": 59.28]
+        )
+        #expect(batt.isOnBattery == false)
+        #expect(batt.isSupplementingAC == true)
+        let total = SystemSnapshotEngine.computeTotalPowerWatts(battery: batt, smc: smc, gpuWatts: 0.91)
+        #expect(abs(total - 57.22) < 0.01)
+
+        // When unplugged, battery discharge takes precedence.
+        let unplugged = BatterySnapshot(
+            timestamp: now, present: true, percent: 78,
+            rawCurrentMAh: 5900, rawMaxMAh: 7961, designMAh: 8694, healthPercent: 91.6,
+            cycleCount: 82, voltageVolts: 11.4, amperageAmps: -1.4, watts: -15.96,
+            externalConnected: false, isCharging: false, adapterWatts: nil,
+            minutesRemaining: 240, temperatureCelsius: 32.0
+        )
+        #expect(unplugged.isOnBattery == true)
+        let battTotal = SystemSnapshotEngine.computeTotalPowerWatts(battery: unplugged, smc: smc, gpuWatts: 0.91)
+        #expect(abs(battTotal - 15.96) < 0.01)
+    }
+
+    @Test("AppGrouper selects the top-level .app GUI PID as primaryPID instead of a busy helper subprocess")
+    func primaryPIDTargetsRootApp() {
+        let uid = getuid()
+        let mainApp = ProcessMetrics(
+            pid: 5000, ppid: 1, uid: uid, name: "Spotify",
+            executablePath: "/Applications/Spotify.app/Contents/MacOS/Spotify",
+            cpuPercent: 1.2, gpuPercent: 0, idleWakeupsPerSec: 2, interruptWakeupsPerSec: 5,
+            diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 250_000_000,
+            fromSystemFallback: false
+        )
+        let helperRenderer = ProcessMetrics(
+            pid: 5055, ppid: 5000, uid: uid, name: "Spotify Helper (Renderer)",
+            executablePath: "/Applications/Spotify.app/Contents/Frameworks/Spotify Helper (Renderer).app/Contents/MacOS/Spotify Helper (Renderer)",
+            cpuPercent: 45.0, gpuPercent: 8.0, idleWakeupsPerSec: 120, interruptWakeupsPerSec: 200,
+            diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 600_000_000,
+            fromSystemFallback: false
+        )
+
+        let groups = AppGrouper.group(processes: [mainApp, helperRenderer], assertions: [], totalDischargeWatts: 18.0)
+        #expect(groups.count == 1)
+        #expect(groups[0].displayName == "Spotify")
+        #expect(groups[0].primaryPID == 5000)
+    }
 }

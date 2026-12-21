@@ -2,7 +2,7 @@ import DamperCore
 import Foundation
 
 enum CLI {
-    static let version = "0.5.3"
+    static let version = "0.5.4"
 
     static func run() -> Int32 {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
@@ -94,16 +94,7 @@ enum CLI {
         let assertions = AssertionReader.read(onlySleepBlockers: true)
         let ledger = makeLedger(dataDir: dataDir)
 
-        let totalW: Double
-        if batt.isDischarging && batt.dischargeWatts > 0.5 {
-            totalW = batt.dischargeWatts
-        } else if let sysW = smcSnap.systemPowerWatts, sysW > 0.5 {
-            totalW = sysW
-        } else if let dcW = smcSnap.dcInWatts, dcW > 0.5 {
-            totalW = dcW
-        } else {
-            totalW = soc.gpuWatts
-        }
+        let totalW = SystemSnapshotEngine.computeTotalPowerWatts(battery: batt, smc: smcSnap, gpuWatts: soc.gpuWatts)
 
         let payload = StatusPayload(
             timestamp: batt.timestamp,
@@ -122,8 +113,22 @@ enum CLI {
             return 0
         }
 
-        let stateStr = batt.isCharging ? "Charging" : (batt.isDischarging ? "Discharging" : "AC (Idle)")
-        let timeStr = batt.minutesRemaining.map { formatMinutes($0) } ?? "calculating"
+        let stateStr: String
+        if batt.isCharging {
+            stateStr = "Charging"
+        } else if batt.isOnBattery {
+            stateStr = "On Battery"
+        } else if batt.isSupplementingAC {
+            stateStr = "On AC · Supplementing"
+        } else {
+            stateStr = "On AC"
+        }
+        let timeStr: String
+        if batt.isCharging || batt.isOnBattery {
+            timeStr = batt.minutesRemaining.map { formatMinutes($0) } ?? "calculating"
+        } else {
+            timeStr = "plugged in"
+        }
         print("Battery:       \(batt.percent)% (\(stateStr)) · \(String(format: "%+.2f W", batt.watts)) · \(timeStr)")
         print(String(format: "               %d/%d mAh · health %.1f%% · %d cycles · %.2f V",
                      batt.rawCurrentMAh, batt.rawMaxMAh, batt.healthPercent, batt.cycleCount, batt.voltageVolts))

@@ -4,6 +4,7 @@ import SwiftUI
 
 enum CheckTarget {
     case popover
+    case popoverTransition
     case history
     case settings
 }
@@ -116,7 +117,7 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         if let button = item.button {
             button.target = self
             button.action = #selector(handleStatusItemClick(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             button.imagePosition = .imageLeading
             button.contentTintColor = nil
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -132,14 +133,15 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let root = PopoverView(
             model: model,
             onOpenHistory: { [weak self] in
-                self?.menuPanel?.close()
                 self?.openHistoryWindow()
             },
             onOpenSettings: { [weak self] tab in
-                self?.menuPanel?.close()
                 self?.openSettingsWindow(tab: tab)
             },
-            onQuit: { NSApp.terminate(nil) }
+            onQuit: { NSApp.terminate(nil) },
+            onSizeChange: { [weak self] newSize in
+                self?.menuPanel?.updateMeasuredContentSize(newSize)
+            }
         )
         let panel = GlassMenuPanel(rootView: AnyView(root))
         panel.onClose = { [weak self] in
@@ -153,11 +155,12 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             togglePanel(from: sender)
             return
         }
-        let isRightClick = event.type == .rightMouseUp
-            || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+        let isRightClick = event.type == .rightMouseDown
+            || event.type == .rightMouseUp
+            || ((event.type == .leftMouseDown || event.type == .leftMouseUp) && event.modifierFlags.contains(.control))
 
         if isRightClick {
-            menuPanel?.close()
+            menuPanel?.close(restoreFocus: false, immediate: true)
             showRightClickMenu(from: sender)
         } else {
             togglePanel(from: sender)
@@ -267,55 +270,96 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     // MARK: - On-Demand History Window & Settings Window
 
-    private func openHistoryWindow() {
-        if let win = historyWindow {
-            historyModel?.reload()
-            NSApp.activate()
-            win.makeKeyAndOrderFront(nil)
+    private func activeTargetScreen() -> NSScreen? {
+        if let panelScreen = menuPanel?.window.screen, menuPanel?.isShown == true {
+            return panelScreen
+        }
+        if let btnScreen = statusItem?.button?.window?.screen {
+            return btnScreen
+        }
+        let mouse = NSEvent.mouseLocation
+        if let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+            return mouseScreen
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func centerWindow(_ win: NSWindow, on screen: NSScreen?) {
+        guard let screen else {
+            win.center()
             return
         }
+        let vis = screen.visibleFrame
+        let origin = NSPoint(
+            x: round(vis.midX - win.frame.width / 2),
+            y: round(vis.midY - win.frame.height / 2)
+        )
+        win.setFrameOrigin(origin)
+    }
 
-        let hm = HistoryWindowModel()
-        let view = HistoryWindowView(historyModel: hm, alertWattsThreshold: settings.batteryAlertWatts)
-        let host = NSHostingController(rootView: view)
-        let win = NSWindow(contentViewController: host)
-        win.title = "Damper — Power, Memory & Battery History"
-        win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        win.minSize = NSSize(width: 780, height: 580)
-        win.setContentSize(NSSize(width: 880, height: 650))
-        win.delegate = self
-        win.center()
+    private func openHistoryWindow() {
+        let targetScreen = activeTargetScreen()
+        let win: NSWindow
+        if let existing = historyWindow {
+            historyModel?.reload()
+            if existing.isMiniaturized { existing.deminiaturize(nil) }
+            win = existing
+        } else {
+            let hm = HistoryWindowModel()
+            let view = HistoryWindowView(historyModel: hm, alertWattsThreshold: settings.batteryAlertWatts)
+            let host = NSHostingController(rootView: view)
+            let created = NSWindow(contentViewController: host)
+            created.title = "Damper — Power, Memory & Battery History"
+            created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            created.minSize = NSSize(width: 780, height: 580)
+            created.setContentSize(NSSize(width: 880, height: 650))
+            created.collectionBehavior = [.moveToActiveSpace]
+            created.isReleasedWhenClosed = false
+            created.delegate = self
+            centerWindow(created, on: targetScreen)
 
-        historyModel = hm
-        historyWindow = win
+            historyModel = hm
+            historyWindow = created
+            win = created
+        }
 
+        // Order the destination window front BEFORE ordering out the accessory menu panel so
+        // WindowServer never sees Damper drop to 0 visible windows and hand focus back to another app.
         NSApp.activate()
         win.makeKeyAndOrderFront(nil)
+        win.orderFrontRegardless()
+        menuPanel?.close(restoreFocus: false, immediate: true)
     }
 
     private func openSettingsWindow(tab: SettingsTab = .general) {
+        let targetScreen = activeTargetScreen()
         model.refreshHelperStatus()
         let view = SettingsView(model: model, initialTab: tab) { [weak self] in
             self?.model.syncPolicyFromSettings()
         }
-        if let win = settingsWindow {
-            win.contentViewController = NSHostingController(rootView: view)
-            NSApp.activate()
-            win.makeKeyAndOrderFront(nil)
-            return
-        }
 
-        let host = NSHostingController(rootView: view)
-        let win = NSWindow(contentViewController: host)
-        win.title = "Damper Settings"
-        win.styleMask = [.titled, .closable]
-        win.isReleasedWhenClosed = false
-        win.delegate = self
-        win.center()
-        settingsWindow = win
+        let win: NSWindow
+        if let existing = settingsWindow {
+            existing.contentViewController = NSHostingController(rootView: view)
+            if existing.isMiniaturized { existing.deminiaturize(nil) }
+            win = existing
+        } else {
+            let host = NSHostingController(rootView: view)
+            let created = NSWindow(contentViewController: host)
+            created.title = "Damper Settings"
+            created.styleMask = [.titled, .closable]
+            created.collectionBehavior = [.moveToActiveSpace]
+            created.isReleasedWhenClosed = false
+            created.delegate = self
+            centerWindow(created, on: targetScreen)
+            settingsWindow = created
+            win = created
+        }
 
         NSApp.activate()
         win.makeKeyAndOrderFront(nil)
+        win.orderFrontRegardless()
+        menuPanel?.close(restoreFocus: false, immediate: true)
     }
 
     private func setupMainMenu() {
@@ -350,12 +394,45 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             model.loadCheckFixture(expandedFirstApp: checkExpanded)
             model.selectedTab = checkTab
 
-            let root = PopoverView(model: model, onOpenHistory: {}, onOpenSettings: { _ in }, onQuit: {})
+            let root = PopoverView(
+                model: model,
+                onOpenHistory: {},
+                onOpenSettings: { _ in },
+                onQuit: {},
+                onSizeChange: { [weak self] in self?.menuPanel?.updateMeasuredContentSize($0) }
+            )
             let panel = GlassMenuPanel(rootView: AnyView(root))
             menuPanel = panel
             panel.showForCheck(on: targetScreen, appearance: appearance)
 
             captureAndQuit(windowProvider: { [weak self] in self?.menuPanel?.window }, delay: 0.35)
+
+        case .popoverTransition:
+            // Simulate cold launch (snapshot == nil on Now) -> live data arrives -> switch to target tab!
+            model.selectedTab = .now
+            let root = PopoverView(
+                model: model,
+                onOpenHistory: {},
+                onOpenSettings: { _ in },
+                onQuit: {},
+                onSizeChange: { [weak self] in self?.menuPanel?.updateMeasuredContentSize($0) }
+            )
+            let panel = GlassMenuPanel(rootView: AnyView(root))
+            menuPanel = panel
+            panel.showForCheck(on: targetScreen, appearance: appearance)
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                self.model.loadCheckFixture(expandedFirstApp: false)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self else { return }
+                    self.model.selectedTab = self.checkTab
+                    if self.checkExpanded, let first = self.model.displayedMemoryGroups.first ?? self.model.displayedNowGroups.first {
+                        self.model.toggleExpand(group: first)
+                    }
+                    self.captureAndQuit(windowProvider: { [weak self] in self?.menuPanel?.window }, delay: 0.30)
+                }
+            }
 
         case .history:
             let hm = HistoryWindowModel(checkMode: true)
@@ -440,6 +517,12 @@ while idx < cliArgs.count {
     case "--check":
         if idx + 1 < cliArgs.count {
             checkTarget = .popover
+            checkAppearance = (cliArgs[idx + 1].lowercased() == "light") ? .aqua : .darkAqua
+            idx += 1
+        }
+    case "--check-transition":
+        if idx + 1 < cliArgs.count {
+            checkTarget = .popoverTransition
             checkAppearance = (cliArgs[idx + 1].lowercased() == "light") ? .aqua : .darkAqua
             idx += 1
         }

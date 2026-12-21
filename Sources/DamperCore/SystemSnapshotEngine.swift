@@ -147,16 +147,7 @@ public final class SystemSnapshotEngine: @unchecked Sendable {
         let gpuUsage = gpuReader.sample()
         let assertions = AssertionReader.read(onlySleepBlockers: true)
 
-        let totalPowerW: Double
-        if battery.isDischarging && battery.dischargeWatts > 0.5 {
-            totalPowerW = battery.dischargeWatts
-        } else if let sysW = smc.systemPowerWatts, sysW > 0.5 {
-            totalPowerW = sysW
-        } else if let dcW = smc.dcInWatts, dcW > 0.5 {
-            totalPowerW = dcW
-        } else {
-            totalPowerW = soc.gpuWatts
-        }
+        let totalPowerW = Self.computeTotalPowerWatts(battery: battery, smc: smc, gpuWatts: soc.gpuWatts)
 
         let ownUID = getuid()
         // If the optional SMAppService privileged helper is enabled, sample all non-user UIDs natively
@@ -254,6 +245,24 @@ public final class SystemSnapshotEngine: @unchecked Sendable {
             rawProcesses: batch.processes,
             assertions: assertions
         )
+    }
+
+    public static func computeTotalPowerWatts(
+        battery: BatterySnapshot,
+        smc: SMCPowerSnapshot,
+        gpuWatts: Double
+    ) -> Double {
+        if battery.isOnBattery {
+            if battery.dischargeWatts > 0.5 { return battery.dischargeWatts }
+            if let sysW = smc.systemPowerWatts, sysW > 0.5 { return sysW }
+            return gpuWatts
+        }
+        // Plugged into external AC (including charging or battery supplementing an underpowered charger):
+        // AppleSMC PSTR measures true total system power; never let a small -1 W battery dip replace 57 W system draw.
+        if let sysW = smc.systemPowerWatts, sysW > 0.5 { return sysW }
+        if let dcW = smc.dcInWatts, dcW > 0.5 { return dcW + battery.dischargeWatts }
+        if battery.dischargeWatts > 0.5 { return battery.dischargeWatts }
+        return gpuWatts
     }
 
     public static func thermalStateLabel(_ state: ProcessInfo.ThermalState) -> String {

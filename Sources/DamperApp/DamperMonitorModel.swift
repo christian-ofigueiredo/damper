@@ -44,6 +44,29 @@ struct ResolvedSleepBlocker: Identifiable, Sendable {
     let assertionType: String
     let assertionName: String
     let controllablePID: pid_t?
+    let count: Int
+
+    init(
+        id: String,
+        holderPID: pid_t,
+        holderName: String,
+        attributedPID: pid_t?,
+        attributedName: String?,
+        assertionType: String,
+        assertionName: String,
+        controllablePID: pid_t?,
+        count: Int = 1
+    ) {
+        self.id = id
+        self.holderPID = holderPID
+        self.holderName = holderName
+        self.attributedPID = attributedPID
+        self.attributedName = attributedName
+        self.assertionType = assertionType
+        self.assertionName = assertionName
+        self.controllablePID = controllablePID
+        self.count = count
+    }
 }
 
 struct ActionBanner: Equatable, Sendable {
@@ -169,7 +192,8 @@ final class TelemetryWorker: @unchecked Sendable {
             guard let self else { return }
             self.scheduleTimerOnQueue(interval: cfg.backgroundIntervalSeconds)
             Thread.sleep(forTimeInterval: 0.4)
-            self.performTickOnQueue(forceFullUI: false)
+            // Populate full payload once at launch so the very first popover click opens with live data.
+            self.performTickOnQueue(forceFullUI: true)
         }
     }
 
@@ -187,19 +211,23 @@ final class TelemetryWorker: @unchecked Sendable {
 
     func queryHistory(range: HistoryRange, completion: @escaping @Sendable ([HistoricalAppConsumer], [RecordedSpike]) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let now = Date()
-            let consumers = (try? self.historyStore?.topConsumers(since: now.addingTimeInterval(-range.seconds), limit: 12)) ?? []
-            let spikes = (try? self.historyStore?.recentSpikes(since: now.addingTimeInterval(-range.seconds), limit: 15)) ?? []
-            completion(consumers, spikes)
+            autoreleasepool {
+                guard let self else { return }
+                let now = Date()
+                let consumers = (try? self.historyStore?.topConsumers(since: now.addingTimeInterval(-range.seconds), limit: 12)) ?? []
+                let spikes = (try? self.historyStore?.recentSpikes(since: now.addingTimeInterval(-range.seconds), limit: 15)) ?? []
+                completion(consumers, spikes)
+            }
         }
     }
 
     func inspect(pid: pid_t, completion: @escaping @Sendable (ProcessInspection?) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let info = try? self.controller.inspect(pid: pid)
-            completion(info)
+            autoreleasepool {
+                guard let self else { return }
+                let info = try? self.controller.inspect(pid: pid)
+                completion(info)
+            }
         }
     }
 
@@ -210,52 +238,58 @@ final class TelemetryWorker: @unchecked Sendable {
         completion: @escaping @Sendable (Result<ProcessActionResult, Error>, [PausedProcessLedger.Entry]) -> Void
     ) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let result: Result<ProcessActionResult, Error>
-            do {
-                switch kind {
-                case .pause: result = .success(try self.controller.pause(pid: pid))
-                case .resume: result = .success(try self.controller.resume(pid: pid))
-                case .quit: result = .success(try self.controller.quit(pid: pid))
-                case .forceKill: result = .success(try self.controller.forceKill(pid: pid, confirmForce: confirmForce))
+            autoreleasepool {
+                guard let self else { return }
+                let result: Result<ProcessActionResult, Error>
+                do {
+                    switch kind {
+                    case .pause: result = .success(try self.controller.pause(pid: pid))
+                    case .resume: result = .success(try self.controller.resume(pid: pid))
+                    case .quit: result = .success(try self.controller.quit(pid: pid))
+                    case .forceKill: result = .success(try self.controller.forceKill(pid: pid, confirmForce: confirmForce))
+                    }
+                } catch {
+                    result = .failure(error)
                 }
-            } catch {
-                result = .failure(error)
-            }
-            let paused = self.controller.pausedLedger.allEntries()
-            completion(result, paused)
-            if case .success = result {
-                Thread.sleep(forTimeInterval: 0.25)
-                self.performTickOnQueue(forceFullUI: true)
+                let paused = self.controller.pausedLedger.allEntries()
+                completion(result, paused)
+                if case .success = result {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    self.performTickOnQueue(forceFullUI: true)
+                }
             }
         }
     }
 
     func resumeAllPaused(completion: @escaping @Sendable (Int, [PausedProcessLedger.Entry]) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let results = self.controller.resumeAllPaused()
-            let entries = self.controller.pausedLedger.allEntries()
-            completion(results.count, entries)
-            self.performTickOnQueue(forceFullUI: self.snapshotConfig().panelVisible)
+            autoreleasepool {
+                guard let self else { return }
+                let results = self.controller.resumeAllPaused()
+                let entries = self.controller.pausedLedger.allEntries()
+                completion(results.count, entries)
+                self.performTickOnQueue(forceFullUI: self.snapshotConfig().panelVisible)
+            }
         }
     }
 
     func restartSafeService(id: String, completion: @escaping @Sendable (Bool, String) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let result = self.engine.helperClient.restartSafeService(id: id)
-            try? self.historyStore?.recordIntervention(
-                pid: 0,
-                processName: id,
-                action: "restart_service",
-                succeeded: result.succeeded,
-                detail: result.message
-            )
-            completion(result.succeeded, result.message)
-            if result.succeeded {
-                Thread.sleep(forTimeInterval: 0.4)
-                self.performTickOnQueue(forceFullUI: true)
+            autoreleasepool {
+                guard let self else { return }
+                let result = self.engine.helperClient.restartSafeService(id: id)
+                try? self.historyStore?.recordIntervention(
+                    pid: 0,
+                    processName: id,
+                    action: "restart_service",
+                    succeeded: result.succeeded,
+                    detail: result.message
+                )
+                completion(result.succeeded, result.message)
+                if result.succeeded {
+                    Thread.sleep(forTimeInterval: 0.4)
+                    self.performTickOnQueue(forceFullUI: true)
+                }
             }
         }
     }
@@ -287,83 +321,86 @@ final class TelemetryWorker: @unchecked Sendable {
     }
 
     private func performTickOnQueue(forceFullUI: Bool) {
-        let cfg = snapshotConfig()
-        let visibility: SystemVisibilityPolicy = (cfg.panelVisible || forceFullUI) ? .always : .adaptive
-        let snap = engine.sample(systemVisibility: visibility, unexplainedWattsThreshold: cfg.batteryAlertWatts)
-        _ = try? historyStore?.record(snapshot: snap)
+        autoreleasepool {
+            let cfg = snapshotConfig()
+            let visibility: SystemVisibilityPolicy = (cfg.panelVisible || forceFullUI) ? .always : .adaptive
+            let snap = engine.sample(systemVisibility: visibility, unexplainedWattsThreshold: cfg.batteryAlertWatts)
+            _ = try? historyStore?.record(snapshot: snap)
 
-        let transition = spikeDetector.evaluate(snapshot: snap, store: historyStore)
-        let currentSpike = spikeDetector.currentSpike
-        let paused = controller.pausedLedger.allEntries()
+            let transition = spikeDetector.evaluate(snapshot: snap, store: historyStore)
+            let currentSpike = spikeDetector.currentSpike
+            let paused = controller.pausedLedger.allEntries()
 
-        tickCounter += 1
-        if tickCounter % 120 == 0 {
-            try? historyStore?.prune(olderThanDays: 7)
-        }
-
-        let alertsPaused = cfg.alertsPausedUntil.map { $0 > Date() } ?? false
-        if cfg.alertsEnabled && !alertsPaused, case .started(let spike) = transition {
-            Self.sendSpikeNotification(spike)
-        }
-        if cfg.memoryPressureAlertsEnabled && !alertsPaused
-            && (snap.memory.pressureLevel == .warning || snap.memory.pressureLevel == .critical) {
-            let now = Date()
-            let cooledDown = lastMemoryPressureAlertAt.map { now.timeIntervalSince($0) >= 900 } ?? true
-            if cooledDown {
-                lastMemoryPressureAlertAt = now
-                let topMemApp = snap.groups.max(by: { $0.memoryBytes < $1.memoryBytes })
-                Self.sendMemoryPressureNotification(memory: snap.memory, topApp: topMemApp)
+            tickCounter += 1
+            if tickCounter % 120 == 0 {
+                try? historyStore?.prune(olderThanDays: 7)
             }
+
+            let alertsPaused = cfg.alertsPausedUntil.map { $0 > Date() } ?? false
+            if cfg.alertsEnabled && !alertsPaused, case .started(let spike) = transition {
+                Self.sendSpikeNotification(spike)
+            }
+            if cfg.memoryPressureAlertsEnabled && !alertsPaused
+                && (snap.memory.pressureLevel == .warning || snap.memory.pressureLevel == .critical) {
+                let now = Date()
+                let cooledDown = lastMemoryPressureAlertAt.map { now.timeIntervalSince($0) >= 900 } ?? true
+                if cooledDown {
+                    lastMemoryPressureAlertAt = now
+                    let topMemApp = snap.groups.max(by: { $0.memoryBytes < $1.memoryBytes })
+                    Self.sendMemoryPressureNotification(memory: snap.memory, topApp: topMemApp)
+                }
+            }
+
+            let onBattery = snap.battery.isOnBattery
+            let severity: PowerSeverity
+            let thermalHot = (snap.thermalState == "Serious" || snap.thermalState == "Critical")
+            if thermalHot
+                || snap.memory.pressureLevel == .critical
+                || (onBattery && snap.battery.dischargeWatts >= cfg.highAlertWatts) {
+                severity = .high
+            } else if currentSpike != nil
+                || snap.memory.pressureLevel == .warning
+                || (onBattery && snap.battery.dischargeWatts >= cfg.batteryAlertWatts) {
+                severity = .elevated
+            } else {
+                severity = .calm
+            }
+
+            let displayWatts = onBattery ? snap.battery.dischargeWatts : snap.totalPowerWatts
+            let wattsText = displayWatts >= 10 ? String(format: "%.0f W", displayWatts) : String(format: "%.1f W", displayWatts)
+            let ramText = snap.memory.usedGB >= 10
+                ? String(format: "%.0f GB", snap.memory.usedGB)
+                : String(format: "%.1f GB", snap.memory.usedGB)
+
+            var full: WorkerTickOutput.FullPayload? = nil
+            if cfg.panelVisible || forceFullUI {
+                let now = Date()
+                let sparkline = (try? historyStore?.powerTimeline(since: now.addingTimeInterval(-3600), maxPoints: 48)) ?? []
+                let consumers = (try? historyStore?.topConsumers(since: now.addingTimeInterval(-cfg.historyRange.seconds), limit: 12)) ?? []
+                let spikes = (try? historyStore?.recentSpikes(since: now.addingTimeInterval(-cfg.historyRange.seconds), limit: 15)) ?? []
+                let blockers = Self.resolveSleepBlockers(assertions: snap.assertions, processes: snap.rawProcesses)
+                full = WorkerTickOutput.FullPayload(
+                    snapshot: snap,
+                    sparkline: sparkline,
+                    consumers: consumers,
+                    spikes: spikes,
+                    blockers: blockers
+                )
+            }
+
+            onUpdate(WorkerTickOutput(
+                wattsText: wattsText,
+                ramText: ramText,
+                memoryPressure: snap.memory.pressureLevel,
+                severity: severity,
+                isOnBattery: onBattery,
+                batteryPercent: snap.battery.percent,
+                helperActive: snap.systemSource == .privilegedHelper,
+                activeSpike: currentSpike,
+                pausedEntries: paused,
+                fullPayload: full
+            ))
         }
-
-        let severity: PowerSeverity
-        let thermalHot = (snap.thermalState == "Serious" || snap.thermalState == "Critical")
-        if thermalHot
-            || snap.memory.pressureLevel == .critical
-            || (snap.battery.isDischarging && snap.battery.dischargeWatts >= cfg.highAlertWatts) {
-            severity = .high
-        } else if currentSpike != nil
-            || snap.memory.pressureLevel == .warning
-            || (snap.battery.isDischarging && snap.battery.dischargeWatts >= cfg.batteryAlertWatts) {
-            severity = .elevated
-        } else {
-            severity = .calm
-        }
-
-        let displayWatts = snap.battery.isDischarging ? snap.battery.dischargeWatts : snap.totalPowerWatts
-        let wattsText = displayWatts >= 10 ? String(format: "%.0f W", displayWatts) : String(format: "%.1f W", displayWatts)
-        let ramText = snap.memory.usedGB >= 10
-            ? String(format: "%.0f GB", snap.memory.usedGB)
-            : String(format: "%.1f GB", snap.memory.usedGB)
-
-        var full: WorkerTickOutput.FullPayload? = nil
-        if cfg.panelVisible || forceFullUI {
-            let now = Date()
-            let sparkline = (try? historyStore?.powerTimeline(since: now.addingTimeInterval(-3600), maxPoints: 48)) ?? []
-            let consumers = (try? historyStore?.topConsumers(since: now.addingTimeInterval(-cfg.historyRange.seconds), limit: 12)) ?? []
-            let spikes = (try? historyStore?.recentSpikes(since: now.addingTimeInterval(-cfg.historyRange.seconds), limit: 15)) ?? []
-            let blockers = Self.resolveSleepBlockers(assertions: snap.assertions, processes: snap.rawProcesses)
-            full = WorkerTickOutput.FullPayload(
-                snapshot: snap,
-                sparkline: sparkline,
-                consumers: consumers,
-                spikes: spikes,
-                blockers: blockers
-            )
-        }
-
-        onUpdate(WorkerTickOutput(
-            wattsText: wattsText,
-            ramText: ramText,
-            memoryPressure: snap.memory.pressureLevel,
-            severity: severity,
-            isOnBattery: snap.battery.isDischarging,
-            batteryPercent: snap.battery.percent,
-            helperActive: snap.systemSource == .privilegedHelper,
-            activeSpike: currentSpike,
-            pausedEntries: paused,
-            fullPayload: full
-        ))
     }
 
     private static func resolveSleepBlockers(
@@ -373,7 +410,32 @@ final class TelemetryWorker: @unchecked Sendable {
         let ownUID = getuid()
         let byPID = Dictionary(uniqueKeysWithValues: processes.map { ($0.pid, $0) })
 
-        return assertions.enumerated().map { idx, a in
+        struct BlockerKey: Hashable {
+            let holderPID: pid_t
+            let attributedPID: pid_t?
+            let assertionType: String
+        }
+
+        var order: [BlockerKey] = []
+        var grouped: [BlockerKey: ResolvedSleepBlocker] = [:]
+
+        for a in assertions {
+            let key = BlockerKey(holderPID: a.holderPID, attributedPID: a.attributedPID, assertionType: a.assertionType)
+            if let existing = grouped[key] {
+                grouped[key] = ResolvedSleepBlocker(
+                    id: existing.id,
+                    holderPID: existing.holderPID,
+                    holderName: existing.holderName,
+                    attributedPID: existing.attributedPID,
+                    attributedName: existing.attributedName,
+                    assertionType: existing.assertionType,
+                    assertionName: existing.assertionName,
+                    controllablePID: existing.controllablePID,
+                    count: existing.count + 1
+                )
+                continue
+            }
+
             var attrName: String? = nil
             var controllable: pid_t? = nil
 
@@ -382,7 +444,7 @@ final class TelemetryWorker: @unchecked Sendable {
                     if let bp = AppGrouper.enclosingAppBundlePath(from: p.executablePath) {
                         attrName = AppGrouper.appDisplayName(fromBundlePath: bp)
                     } else {
-                        attrName = p.name
+                        attrName = AppGrouper.friendlyDisplayName(for: p.name)
                     }
                     if p.uid == ownUID && !AppGrouper.isProtectedProcess(name: p.name, pid: p.pid) {
                         controllable = p.pid
@@ -394,17 +456,21 @@ final class TelemetryWorker: @unchecked Sendable {
                 controllable = p.pid
             }
 
-            return ResolvedSleepBlocker(
-                id: "\(a.holderPID)-\(a.attributedPID ?? 0)-\(idx)",
+            order.append(key)
+            grouped[key] = ResolvedSleepBlocker(
+                id: "\(a.holderPID)-\(a.attributedPID ?? 0)-\(a.assertionType)",
                 holderPID: a.holderPID,
                 holderName: a.holderName.isEmpty ? "PID \(a.holderPID)" : a.holderName,
                 attributedPID: a.attributedPID,
                 attributedName: attrName,
                 assertionType: a.assertionType,
                 assertionName: a.assertionName,
-                controllablePID: controllable
+                controllablePID: controllable,
+                count: 1
             )
         }
+
+        return order.compactMap { grouped[$0] }
     }
 
     private static func sendSpikeNotification(_ spike: ActiveSpikeState) {
@@ -513,6 +579,9 @@ final class DamperMonitorModel {
     private var isPanelVisible: Bool = false
     private let isCheckMode: Bool
     private var bannerDismissTask: Task<Void, Never>?
+    private var forceKillResetTask: Task<Void, Never>?
+    private var frozenGroupOrder: [String] = []
+    private var frozenOrderTab: PopoverTab?
 
     init(settings: DamperSettings, dataDir: URL? = nil, checkMode: Bool = false) {
         self.settings = settings
@@ -608,12 +677,58 @@ final class DamperMonitorModel {
         guard isPanelVisible != visible else { return }
         isPanelVisible = visible
         if !visible {
-            expandedGroupID = nil
-            expandedInspection = nil
-            pendingForceKillPID = nil
+            clearExpandedSelection()
         }
         guard !isCheckMode else { return }
         worker?.updateConfig({ $0.panelVisible = visible }, reschedule: true, triggerImmediateFull: visible)
+    }
+
+    func clearExpandedSelection() {
+        expandedGroupID = nil
+        expandedInspection = nil
+        pendingForceKillPID = nil
+        forceKillResetTask?.cancel()
+        forceKillResetTask = nil
+        frozenGroupOrder = []
+        frozenOrderTab = nil
+    }
+
+    /// Top 20 live apps by energy, freezing row order while a row is expanded so buttons never jump under the pointer.
+    var displayedNowGroups: [AppEnergyGroup] {
+        guard let snap = snapshot else { return [] }
+        let sorted = Array(snap.groups.prefix(20))
+        return applyFrozenOrderIfNeeded(for: .now, sorted: sorted, allGroups: snap.groups)
+    }
+
+    /// Top 20 live apps by physical RAM footprint, freezing row order while a row is expanded.
+    var displayedMemoryGroups: [AppEnergyGroup] {
+        guard let snap = snapshot else { return [] }
+        let sorted = Array(snap.groups.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(20))
+        return applyFrozenOrderIfNeeded(for: .memory, sorted: sorted, allGroups: snap.groups)
+    }
+
+    private func applyFrozenOrderIfNeeded(
+        for tab: PopoverTab,
+        sorted: [AppEnergyGroup],
+        allGroups: [AppEnergyGroup]
+    ) -> [AppEnergyGroup] {
+        guard expandedGroupID != nil, frozenOrderTab == tab, !frozenGroupOrder.isEmpty else {
+            return sorted
+        }
+        let byID = Dictionary(uniqueKeysWithValues: allGroups.map { ($0.id, $0) })
+        var ordered: [AppEnergyGroup] = []
+        var used = Set<String>()
+        for id in frozenGroupOrder {
+            if let g = byID[id] {
+                ordered.append(g)
+                used.insert(id)
+            }
+        }
+        for g in sorted where !used.contains(g.id) && ordered.count < 20 {
+            ordered.append(g)
+            used.insert(g.id)
+        }
+        return ordered
     }
 
     func syncPolicyFromSettings() {
@@ -651,10 +766,19 @@ final class DamperMonitorModel {
 
     func toggleExpand(group: AppEnergyGroup) {
         pendingForceKillPID = nil
+        forceKillResetTask?.cancel()
         if expandedGroupID == group.id {
-            expandedGroupID = nil
-            expandedInspection = nil
+            clearExpandedSelection()
             return
+        }
+        if let snap = snapshot {
+            if selectedTab == .memory {
+                frozenGroupOrder = snap.groups.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(20).map(\.id)
+                frozenOrderTab = .memory
+            } else {
+                frozenGroupOrder = snap.groups.prefix(20).map(\.id)
+                frozenOrderTab = .now
+            }
         }
         expandedGroupID = group.id
         expandedInspection = nil
@@ -696,11 +820,19 @@ final class DamperMonitorModel {
     }
 
     func requestForceKill(pid: pid_t) {
+        forceKillResetTask?.cancel()
         if pendingForceKillPID == pid {
             pendingForceKillPID = nil
             runAction(.forceKill, pid: pid, confirmForce: true)
         } else {
             pendingForceKillPID = pid
+            forceKillResetTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                if self?.pendingForceKillPID == pid {
+                    self?.pendingForceKillPID = nil
+                }
+            }
         }
     }
 

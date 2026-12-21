@@ -120,7 +120,7 @@ public enum AppGrouper {
             || bundlePath.contains("/Applications/")
     }
 
-    private static func friendlyDisplayName(for rawName: String) -> String {
+    public static func friendlyDisplayName(for rawName: String) -> String {
         switch rawName {
         case "com.apple.WebKit.WebContent": return "WebKit Content"
         case "com.apple.WebKit.GPU": return "WebKit GPU"
@@ -293,7 +293,23 @@ public enum AppGrouper {
                 diskBytesPerSec: disk,
                 sleepAssertionCount: assertCount
             )
-            let primaryPID = bucket.children.max(by: { $0.cpuPercent < $1.cpuPercent })?.pid ?? 0
+            let bucketPIDs = Set(bucket.children.map(\.pid))
+            let primaryPID: pid_t
+            if let bundlePath = bucket.bundlePath {
+                let mainExecPrefix = bundlePath + "/Contents/MacOS/"
+                let directMain = bucket.children.filter { $0.executablePath.hasPrefix(mainExecPrefix) }
+                if let rootMain = directMain
+                    .filter({ !bucketPIDs.contains($0.ppid) })
+                    .min(by: { $0.pid < $1.pid }) {
+                    primaryPID = rootMain.pid
+                } else if let anyMain = directMain.min(by: { $0.pid < $1.pid }) {
+                    primaryPID = anyMain.pid
+                } else {
+                    primaryPID = bucket.children.max(by: { $0.cpuPercent < $1.cpuPercent })?.pid ?? 0
+                }
+            } else {
+                primaryPID = bucket.children.max(by: { $0.cpuPercent < $1.cpuPercent })?.pid ?? 0
+            }
             let hint = diagnosticHint(
                 for: bucket.displayName,
                 attributedClients: attributedClientsByHolderName[bucket.displayName] ?? []

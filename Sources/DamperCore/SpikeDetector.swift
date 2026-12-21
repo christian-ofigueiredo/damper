@@ -94,8 +94,9 @@ public final class SpikeDetector: @unchecked Sendable {
         let now = snapshot.timestamp
         let nonIgnoredTop = snapshot.groups.first { !policy.isIgnored($0.displayName) }
 
-        let watts = snapshot.battery.isDischarging ? snapshot.battery.dischargeWatts : snapshot.totalPowerWatts
-        let wattsLimit = snapshot.battery.isDischarging ? policy.batteryDischargeWattsThreshold : policy.acSystemWattsThreshold
+        let onBattery = snapshot.battery.isOnBattery
+        let watts = onBattery ? snapshot.battery.dischargeWatts : snapshot.totalPowerWatts
+        let wattsLimit = onBattery ? policy.batteryDischargeWattsThreshold : policy.acSystemWattsThreshold
 
         let highWatts = watts >= wattsLimit
         let runawayApp = nonIgnoredTop.map { $0.energyScore >= policy.appEnergyScoreThreshold } ?? false
@@ -122,7 +123,7 @@ public final class SpikeDetector: @unchecked Sendable {
             reason = String(format: "High draw (%.1f W) led by %@ (score %.0f)", watts, culpritName, culpritScore)
         } else if highWatts {
             reason = String(format: "Sustained %@ (%.1f W) — top: %@",
-                            snapshot.battery.isDischarging ? "battery drain" : "system load",
+                            onBattery ? "battery drain" : "system load",
                             watts, culpritName)
         } else {
             reason = String(format: "Runaway app %@ (%.0f%% CPU, %.0f%% GPU)",

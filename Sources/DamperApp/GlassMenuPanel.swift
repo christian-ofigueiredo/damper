@@ -25,11 +25,15 @@ final class GlassMenuPanel: NSObject {
     private var glassEffectView: NSView?
     private let shadowLayer = CALayer()
     private let edgeShadowLayer = CALayer()
+    private let shadowMask = CAShapeLayer()
+    private let edgeShadowMask = CAShapeLayer()
     private let rim = PanelRimView()
 
     private var monitors: [Any] = []
     private var spaceObserver: NSObjectProtocol?
     private var sizeObservation: NSKeyValueObservation?
+    private var measuredContentSize: CGSize = .zero
+    private var pendingLayoutScheduled = false
     private weak var anchor: NSView?
     private var arrowTipX: CGFloat?
     private var closing = false
@@ -68,12 +72,16 @@ final class GlassMenuPanel: NSObject {
         shadowLayer.shadowOpacity = 0.28
         shadowLayer.shadowRadius = 22
         shadowLayer.shadowOffset = CGSize(width: 0, height: -10)
+        shadowMask.fillRule = .evenOdd
+        shadowLayer.mask = shadowMask
         stage.layer?.addSublayer(shadowLayer)
 
         edgeShadowLayer.shadowColor = NSColor.black.cgColor
         edgeShadowLayer.shadowOpacity = 0.24
         edgeShadowLayer.shadowRadius = 4
         edgeShadowLayer.shadowOffset = CGSize(width: 0, height: -1.5)
+        edgeShadowMask.fillRule = .evenOdd
+        edgeShadowLayer.mask = edgeShadowMask
         stage.layer?.addSublayer(edgeShadowLayer)
 
         glassContent.addSubview(host.view)
@@ -114,7 +122,28 @@ final class GlassMenuPanel: NSObject {
         stage.addSubview(rim)
 
         sizeObservation = host.observe(\.preferredContentSize, options: [.new]) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.layout(keepTop: true) }
+            MainActor.assumeIsolated { self?.scheduleLayout(keepTop: true) }
+        }
+    }
+
+    /// Driven directly by SwiftUI `.onGeometryChange` so the panel always tracks exact view size
+    /// even when `NSHostingController.preferredContentSize` KVO does not fire on subview swaps.
+    func updateMeasuredContentSize(_ newSize: CGSize) {
+        guard newSize.width > 100, newSize.height > 100 else { return }
+        let dw = abs(newSize.width - measuredContentSize.width)
+        let dh = abs(newSize.height - measuredContentSize.height)
+        guard dw > 0.5 || dh > 0.5 else { return }
+        measuredContentSize = newSize
+        scheduleLayout(keepTop: true)
+    }
+
+    private func scheduleLayout(keepTop: Bool) {
+        guard !pendingLayoutScheduled else { return }
+        pendingLayoutScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingLayoutScheduled = false
+            self.layout(keepTop: keepTop)
         }
     }
 
@@ -137,6 +166,7 @@ final class GlassMenuPanel: NSObject {
         anchor = view
         closing = false
         warming = false
+        stage.layer?.removeAllAnimations()
         host.view.layoutSubtreeIfNeeded()
         layout(keepTop: false)
         panel.alphaValue = 1
@@ -145,6 +175,8 @@ final class GlassMenuPanel: NSObject {
             let front = NSWorkspace.shared.frontmostApplication
             if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 previousApp = front
+            } else {
+                previousApp = nil
             }
             NSApp.activate()
             panel.makeKeyAndOrderFront(nil)
@@ -162,7 +194,7 @@ final class GlassMenuPanel: NSObject {
         warming = false
         panel.appearance = NSAppearance(named: appearance)
         host.view.layoutSubtreeIfNeeded()
-        let size = host.view.fittingSize
+        let size = resolvedContentSize(maxHeight: screen.visibleFrame.height - 40)
         let arrow = Self.arrowHeight
         let frameSize = NSSize(
             width: size.width + Self.sideShadowRoom * 2,
@@ -182,15 +214,49 @@ final class GlassMenuPanel: NSObject {
         panel.displayIfNeeded()
     }
 
-    func close() {
-        guard panel.isVisible, !closing, !warming else { return }
+    /// Re-measures and re-applies geometry cleanly (used by check mode after live state transitions).
+    func relayoutNow(keepTop: Bool = true) {
+        host.view.layoutSubtreeIfNeeded()
+        layout(keepTop: keepTop)
+        panel.displayIfNeeded()
+    }
+
+    /// Closes the glass menu panel.
+    /// Pass `restoreFocus: false, immediate: true` when transitioning straight into another Damper window
+    /// (such as History or Settings) so the fade completion can never re-activate the previous app over it.
+    func close(restoreFocus: Bool = true, immediate: Bool = false) {
+        guard !warming else { return }
+        if !restoreFocus {
+            previousApp = nil
+        }
+
+        if immediate {
+            let wasShown = panel.isVisible || closing
+            closing = false
+            removeMonitors()
+            stage.layer?.removeAllAnimations()
+            stage.layer?.opacity = 0
+            panel.orderOut(nil)
+            previousApp = nil
+            if wasShown {
+                onClose?()
+            }
+            return
+        }
+
+        guard panel.isVisible, !closing else { return }
         closing = true
         removeMonitors()
+        let shouldRestore = restoreFocus
         animate(appearing: false) { [weak self] in
             guard let self, self.closing else { return }
             self.panel.orderOut(nil)
             self.closing = false
-            if NSApp.isActive, let prev = self.previousApp, !prev.isTerminated {
+            let hasOtherVisibleDamperWindow = NSApp.windows.contains { win in
+                win !== self.panel && win.isVisible && !(win is NSPanel) && win.level == .normal
+            }
+            if shouldRestore, !hasOtherVisibleDamperWindow, NSApp.isActive,
+               let prev = self.previousApp, !prev.isTerminated {
                 prev.activate()
             }
             self.previousApp = nil
@@ -200,10 +266,26 @@ final class GlassMenuPanel: NSObject {
 
     // MARK: - Layout
 
+    private func resolvedContentSize(maxHeight: CGFloat? = nil) -> NSSize {
+        let fitting = host.view.fittingSize
+        let preferred = host.preferredContentSize
+        let widthCandidates = [measuredContentSize.width, fitting.width, preferred.width].filter { $0 > 100 }
+        let heightCandidates = [measuredContentSize.height, fitting.height, preferred.height].filter { $0 > 100 }
+        let width = widthCandidates.first ?? 400
+        var height = heightCandidates.max() ?? 620
+        if let maxHeight, maxHeight > 240 {
+            height = min(height, maxHeight)
+        }
+        return NSSize(width: ceil(width), height: ceil(height))
+    }
+
     private func layout(keepTop: Bool) {
         host.view.layoutSubtreeIfNeeded()
-        let size = host.view.fittingSize
+        let anchorScreen = anchor?.window?.screen ?? panel.screen ?? NSScreen.main
+        let maxBodyHeight = anchorScreen.map { $0.visibleFrame.height - Self.arrowHeight - Self.menuBarGap - 24 }
+        let size = resolvedContentSize(maxHeight: maxBodyHeight)
         guard size.width > 0, size.height > 0 else { return }
+
         let arrow = Self.arrowHeight
         let frameSize = NSSize(
             width: size.width + Self.sideShadowRoom * 2,
@@ -260,14 +342,16 @@ final class GlassMenuPanel: NSObject {
         let outside = CGMutablePath()
         outside.addRect(stage.bounds)
         outside.addPath(placed)
-        for layer in [shadowLayer, edgeShadowLayer] {
-            layer.frame = stage.bounds
-            layer.shadowPath = placed
-            let mask = CAShapeLayer()
-            mask.path = outside
-            mask.fillRule = .evenOdd
-            layer.mask = mask
-        }
+
+        shadowLayer.frame = stage.bounds
+        shadowLayer.shadowPath = placed
+        shadowMask.frame = stage.bounds
+        shadowMask.path = outside
+
+        edgeShadowLayer.frame = stage.bounds
+        edgeShadowLayer.shadowPath = placed
+        edgeShadowMask.frame = stage.bounds
+        edgeShadowMask.path = outside
 
         rim.frame = glassRect
         rim.shape.path = shape
@@ -355,7 +439,13 @@ final class GlassMenuPanel: NSObject {
         if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if event.window !== self.panel, event.window !== self.anchor?.window, !self.clickIsOnAnchor() {
+                let isStatusBarWindow = event.window.map {
+                    String(describing: type(of: $0)).contains("StatusBar")
+                } ?? false
+                if event.window !== self.panel,
+                   event.window !== self.anchor?.window,
+                   !isStatusBarWindow,
+                   !self.clickIsOnAnchor() {
                     self.close()
                 }
             }
@@ -375,7 +465,7 @@ final class GlassMenuPanel: NSObject {
     private func clickIsOnAnchor() -> Bool {
         guard let anchor, let window = anchor.window else { return false }
         let rect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-        return rect.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+        return rect.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
     }
 
     private func removeMonitors() {

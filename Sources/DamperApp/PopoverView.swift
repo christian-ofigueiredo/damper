@@ -22,44 +22,92 @@ final class AppIconCache {
     }
 }
 
+private struct HeaderCircleButton: View {
+    let systemImage: String
+    let iconSize: CGFloat
+    let helpText: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: .medium))
+                .foregroundStyle(hovered ? .primary : .secondary)
+                .frame(width: 28, height: 28)
+                .background(.primary.opacity(hovered ? 0.12 : 0.06), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(helpText)
+    }
+}
+
 struct PopoverView: View {
     @Bindable var model: DamperMonitorModel
     let onOpenHistory: () -> Void
     let onOpenSettings: (SettingsTab) -> Void
     let onQuit: () -> Void
+    var onSizeChange: (CGSize) -> Void = { _ in }
 
+    @State private var sparklineHovered = false
     @Environment(\.colorScheme) private var colorScheme
+
+    /// Unified tab card height across Now / Memory / History / Sleep so switching tabs
+    /// never jumps, resizes, or clips inside the Liquid Glass panel.
+    private static let tabCardHeight: CGFloat = 356
+
+    private static let spikeTimeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.timeStyle = .short
+        return fmt
+    }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerSection
 
-            if let banner = model.banner {
-                bannerView(banner)
-            }
-
             sparklineCard
 
             tabPicker
 
-            Group {
-                switch model.selectedTab {
-                case .now:
-                    nowTabContent
-                case .memory:
-                    memoryTabContent
-                case .history:
-                    historyTabContent
-                case .sleep:
-                    sleepTabContent
+            ZStack(alignment: .top) {
+                Group {
+                    switch model.selectedTab {
+                    case .now:
+                        nowTabContent
+                    case .memory:
+                        memoryTabContent
+                    case .history:
+                        historyTabContent
+                    case .sleep:
+                        sleepTabContent
+                    }
+                }
+                .frame(height: Self.tabCardHeight)
+
+                if let banner = model.banner {
+                    bannerView(banner)
+                        .padding(8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+            .frame(height: Self.tabCardHeight)
 
             footerSection
         }
         .padding(16)
-        .frame(width: 384)
+        .frame(width: 400)
         .focusEffectDisabled()
+        .onChange(of: model.selectedTab) { _, _ in
+            model.clearExpandedSelection()
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            onSizeChange(newSize)
+        }
     }
 
     // MARK: - Header
@@ -80,6 +128,7 @@ struct PopoverView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(.primary.opacity(0.075), in: Capsule())
+                            .lineLimit(1)
                     }
                 }
 
@@ -113,27 +162,19 @@ struct PopoverView: View {
             }
 
             HStack(spacing: 6) {
-                Button(action: onOpenHistory) {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(.primary.opacity(0.06), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Power & Battery History (⌘1)")
+                HeaderCircleButton(
+                    systemImage: "chart.xyaxis.line",
+                    iconSize: 13.5,
+                    helpText: "Power, Memory & Battery History (⌘1)",
+                    action: onOpenHistory
+                )
 
-                Button {
-                    onOpenSettings(.general)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(.primary.opacity(0.06), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Settings (⌘,)")
+                HeaderCircleButton(
+                    systemImage: "gearshape",
+                    iconSize: 14,
+                    helpText: "Settings (⌘,)",
+                    action: { onOpenSettings(.general) }
+                )
             }
         }
     }
@@ -142,20 +183,19 @@ struct PopoverView: View {
         guard let snap = model.snapshot else {
             return model.menuBarWattsText.isEmpty ? "Measuring…" : model.menuBarWattsText
         }
-        if snap.battery.isDischarging {
+        if snap.battery.isOnBattery {
             return String(format: "−%.1f W", snap.battery.dischargeWatts)
-        } else if snap.battery.isCharging {
-            return String(format: "+%.1f W", max(0, snap.battery.watts))
-        } else {
-            return String(format: "%.1f W", snap.totalPowerWatts)
         }
+        return String(format: "%.1f W", snap.totalPowerWatts)
     }
 
     private func powerModeBadge(_ snap: TelemetrySnapshot) -> String {
-        if snap.battery.isDischarging {
+        if snap.battery.isOnBattery {
             return "Battery"
         } else if snap.battery.isCharging {
-            return String(format: "Sys %.0f W", snap.totalPowerWatts)
+            return String(format: "Charging +%.0f W", max(0, snap.battery.watts))
+        } else if snap.battery.isSupplementingAC {
+            return String(format: "AC · −%.1f W batt", snap.battery.dischargeWatts)
         } else {
             return "On AC"
         }
@@ -172,7 +212,8 @@ struct PopoverView: View {
     private var headerSubtitle: String {
         guard let snap = model.snapshot else { return "Collecting telemetry…" }
         var parts: [String] = ["\(snap.battery.percent)%"]
-        if let mins = snap.battery.minutesRemaining, mins > 0 {
+        if (snap.battery.isOnBattery || snap.battery.isCharging),
+           let mins = snap.battery.minutesRemaining, mins > 0 {
             let h = mins / 60
             let m = mins % 60
             let timeStr = h > 0 ? "\(h)h \(m)m" : "\(m)m"
@@ -189,13 +230,14 @@ struct PopoverView: View {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: - Inline Feedback Banner
+    // MARK: - Floating Feedback Banner (Overlays top of tab card without resizing panel)
 
     private func bannerView(_ b: ActionBanner) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        let accent: Color = b.isError ? .red : (b.isWarning ? .orange : .green)
+        return HStack(alignment: .top, spacing: 8) {
             Image(systemName: b.isError ? "xmark.octagon.fill" : (b.isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(b.isError ? .red : (b.isWarning ? .orange : .green))
+                .foregroundStyle(accent)
                 .padding(.top, 1)
 
             Text(b.text)
@@ -217,99 +259,116 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(
-            (b.isError ? Color.red : (b.isWarning ? Color.orange : Color.green)).opacity(0.12),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(accent.opacity(0.10))
+                .allowsHitTesting(false)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder((b.isError ? Color.red : (b.isWarning ? Color.orange : Color.green)).opacity(0.25), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(accent.opacity(0.32), lineWidth: 0.75)
         )
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
     }
 
-    // MARK: - Sparkline Card
+    // MARK: - Sparkline Card (Clickable to open 7-day History)
 
     private var sparklineCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Power Draw (60 min)")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                if let peak = model.sparklinePoints.map(\.systemWatts).max(), peak > 0 {
-                    Text(String(format: "Peak %.1f W", peak))
+        let peakWatts = model.sparklinePoints.map(\.systemWatts).max() ?? 0
+        return Button(action: onOpenHistory) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Power Draw (60 min)")
                         .font(.system(size: 11, weight: .medium))
-                        .monospacedDigit()
                         .foregroundStyle(.secondary)
-                }
-            }
 
-            if model.sparklinePoints.count >= 2 {
-                let yMax = max(model.settings.batteryAlertWatts + 6, (model.sparklinePoints.map(\.systemWatts).max() ?? 20) * 1.15)
-                Chart {
-                    RuleMark(y: .value("Alert", model.settings.batteryAlertWatts))
-                        .foregroundStyle(Color.orange.opacity(0.45))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    Spacer()
 
-                    ForEach(Array(model.sparklinePoints.enumerated()), id: \.offset) { idx, pt in
-                        AreaMark(
-                            x: .value("Time", idx),
-                            y: .value("Watts", pt.systemWatts)
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [chartTint.opacity(0.28), chartTint.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-
-                        LineMark(
-                            x: .value("Time", idx),
-                            y: .value("Watts", pt.systemWatts)
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(chartTint)
+                    if peakWatts > 0 {
+                        Text(String(format: "Peak %.1f W", peakWatts))
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+
+                    Image(systemName: "arrow.up.forward")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(sparklineHovered ? .primary : .tertiary)
                 }
-                .chartXAxis(.hidden)
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
-                        AxisValueLabel {
-                            if let w = value.as(Double.self) {
-                                Text("\(Int(w.rounded()))W")
-                                    .font(.system(size: 9.5))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
+
+                if model.sparklinePoints.count >= 2 {
+                    let yMax = max(model.settings.batteryAlertWatts + 6, max(20.0, peakWatts) * 1.15)
+                    Chart {
+                        RuleMark(y: .value("Alert", model.settings.batteryAlertWatts))
+                            .foregroundStyle(Color.orange.opacity(0.45))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                        ForEach(Array(model.sparklinePoints.enumerated()), id: \.offset) { idx, pt in
+                            AreaMark(
+                                x: .value("Time", idx),
+                                y: .value("Watts", pt.systemWatts)
+                            )
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [chartTint.opacity(0.28), chartTint.opacity(0.02)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                            LineMark(
+                                x: .value("Time", idx),
+                                y: .value("Watts", pt.systemWatts)
+                            )
+                            .interpolationMethod(.monotone)
+                            .lineStyle(StrokeStyle(lineWidth: 1.75))
+                            .foregroundStyle(chartTint)
+                        }
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
+                            AxisValueLabel {
+                                if let w = value.as(Double.self) {
+                                    Text("\(Int(w.rounded()))W")
+                                        .font(.system(size: 9.5))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
                         }
                     }
+                    .chartYScale(domain: 0...yMax)
+                    .frame(height: 64)
+                    .transaction { $0.animation = nil }
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                        Text("Recording samples — sparkline builds as Damper runs.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64, alignment: .leading)
                 }
-                .chartYScale(domain: 0...yMax)
-                .frame(height: 62)
-                .transaction { $0.animation = nil }
-            } else {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                    Text("Recording samples — sparkline builds as Damper runs.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             }
+            .padding(12)
+            .background(
+                sparklineHovered ? cardSurfaceHoverFill : cardSurfaceFill,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(sparklineHovered ? cardStrokeHoverColor : cardStrokeColor, lineWidth: 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .padding(12)
-        .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(cardStrokeColor, lineWidth: 0.5)
-        )
+        .buttonStyle(.plain)
+        .onHover { sparklineHovered = $0 }
+        .help("Open 7-Day Power, Memory & Battery History (⌘1)")
     }
 
     private var chartTint: Color {
@@ -344,36 +403,47 @@ struct PopoverView: View {
     // MARK: - Tab 1: Now (Live Top Apps)
 
     private var nowTabContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let snap = model.snapshot, !snap.groups.isEmpty {
-                let topGroups = Array(snap.groups.prefix(20))
-                ScrollView(.vertical) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(topGroups.enumerated()), id: \.element.id) { idx, group in
-                            appRow(group)
-                            if idx < topGroups.count - 1 {
-                                Divider()
-                                    .padding(.leading, 44)
-                                    .padding(.trailing, 12)
-                                    .opacity(0.5)
+        let topGroups = model.displayedNowGroups
+        return VStack(alignment: .leading, spacing: 0) {
+            if !topGroups.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(topGroups.enumerated()), id: \.element.id) { idx, group in
+                                appRow(group)
+                                    .id(group.id)
+                                if idx < topGroups.count - 1 {
+                                    Divider()
+                                        .padding(.leading, 44)
+                                        .padding(.trailing, 12)
+                                        .opacity(0.5)
+                                }
                             }
                         }
                     }
+                    .scrollIndicators(.never)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: model.expandedGroupID) { _, newID in
+                        guard let newID else { return }
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
+                    }
                 }
-                .scrollIndicators(.never)
-                .frame(height: 304)
             } else {
                 Text("Sampling running processes…")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 304, alignment: .center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(cardStrokeColor, lineWidth: 0.5)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func appRow(_ group: AppEnergyGroup) -> some View {
@@ -644,6 +714,8 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let snap = model.snapshot {
                 let m = snap.memory
+                let topRAM = model.displayedMemoryGroups
+
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(String(format: "%.1f / %.0f GB", m.usedGB, m.totalGB))
@@ -677,37 +749,48 @@ struct PopoverView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
+                .fixedSize(horizontal: false, vertical: true)
 
                 Divider().padding(.horizontal, 12).opacity(0.5)
 
-                let topRAM = Array(snap.groups.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(20))
-                ScrollView(.vertical) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(topRAM.enumerated()), id: \.element.id) { idx, group in
-                            memoryAppRow(group, totalRAMBytes: m.totalBytes)
-                            if idx < topRAM.count - 1 {
-                                Divider()
-                                    .padding(.leading, 44)
-                                    .padding(.trailing, 12)
-                                    .opacity(0.5)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(topRAM.enumerated()), id: \.element.id) { idx, group in
+                                memoryAppRow(group, totalRAMBytes: m.totalBytes)
+                                    .id(group.id)
+                                if idx < topRAM.count - 1 {
+                                    Divider()
+                                        .padding(.leading, 44)
+                                        .padding(.trailing, 12)
+                                        .opacity(0.5)
+                                }
                             }
                         }
                     }
+                    .scrollIndicators(.never)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: model.expandedGroupID) { _, newID in
+                        guard let newID else { return }
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
+                    }
                 }
-                .scrollIndicators(.never)
-                .frame(height: 268)
             } else {
                 Text("Sampling memory usage…")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(cardStrokeColor, lineWidth: 0.5)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func memoryCompositionBar(_ m: MemorySnapshot) -> some View {
@@ -866,6 +949,7 @@ struct PopoverView: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
+            .fixedSize(horizontal: false, vertical: true)
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -882,9 +966,10 @@ struct PopoverView: View {
                                         .fill(spike.isResolved ? Color.orange.opacity(0.75) : Color.red)
                                         .frame(width: 6, height: 6)
                                     VStack(alignment: .leading, spacing: 1.5) {
-                                        Text("\(spike.culpritName) · peak \(String(format: "%.1f W", spike.peakWatts))")
+                                        Text("\(AppGrouper.friendlyDisplayName(for: spike.culpritName)) · peak \(String(format: "%.1f W", spike.peakWatts))")
                                             .font(.system(size: 11.5, weight: .medium))
                                             .monospacedDigit()
+                                            .lineLimit(1)
                                         Text(formatSpikeTime(spike))
                                             .font(.system(size: 10))
                                             .foregroundStyle(.secondary)
@@ -909,10 +994,10 @@ struct PopoverView: View {
                             .padding(.vertical, 20)
                     } else {
                         VStack(spacing: 0) {
-                            ForEach(Array(model.historicalConsumers.prefix(10).enumerated()), id: \.element.groupID) { idx, row in
+                            ForEach(Array(model.historicalConsumers.prefix(12).enumerated()), id: \.element.groupID) { idx, row in
                                 HStack(spacing: 8) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(row.displayName)
+                                        Text(AppGrouper.friendlyDisplayName(for: row.displayName))
                                             .font(.system(size: 12.5, weight: .medium))
                                             .lineLimit(1)
                                         Text(String(format: "Avg %.1f W · Peak %.1f W · Peak %.0f%% CPU",
@@ -929,7 +1014,7 @@ struct PopoverView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7.5)
 
-                                if idx < min(9, model.historicalConsumers.count - 1) {
+                                if idx < min(11, model.historicalConsumers.count - 1) {
                                     Divider().padding(.horizontal, 12).opacity(0.5)
                                 }
                             }
@@ -939,7 +1024,7 @@ struct PopoverView: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
-            .frame(height: 256)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider().padding(.horizontal, 12).opacity(0.5)
 
@@ -960,15 +1045,18 @@ struct PopoverView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(cardStrokeColor, lineWidth: 0.5)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Tab 3: Sleep Blockers
+    // MARK: - Tab 4: Sleep Blockers
 
     private var sleepTabContent: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -983,17 +1071,26 @@ struct PopoverView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 130)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
                         ForEach(Array(model.sleepBlockers.enumerated()), id: \.element.id) { idx, blocker in
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 5) {
                                         Text(blocker.attributedName ?? blocker.holderName)
                                             .font(.system(size: 12.5, weight: .medium))
                                             .lineLimit(1)
+                                        if blocker.count > 1 {
+                                            Text("×\(blocker.count)")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.orange)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.orange.opacity(0.14), in: Capsule())
+                                        }
                                         if blocker.attributedName != nil {
                                             Text("via \(blocker.holderName)")
                                                 .font(.system(size: 10.5))
@@ -1025,14 +1122,16 @@ struct PopoverView: View {
                     }
                 }
                 .scrollIndicators(.never)
-                .frame(height: 280)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(cardStrokeColor, lineWidth: 0.5)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Footer
@@ -1068,8 +1167,16 @@ struct PopoverView: View {
         colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.042)
     }
 
+    private var cardSurfaceHoverFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.095) : Color.black.opacity(0.062)
+    }
+
     private var cardStrokeColor: Color {
         colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+    }
+
+    private var cardStrokeHoverColor: Color {
+        colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.16)
     }
 
     private func formatMemory(_ bytes: UInt64) -> String {
@@ -1081,9 +1188,7 @@ struct PopoverView: View {
     }
 
     private func formatSpikeTime(_ spike: RecordedSpike) -> String {
-        let fmt = DateFormatter()
-        fmt.timeStyle = .short
-        let start = fmt.string(from: spike.startedAt)
+        let start = Self.spikeTimeFormatter.string(from: spike.startedAt)
         if let end = spike.endedAt {
             let secs = max(1, Int(end.timeIntervalSince(spike.startedAt)))
             let dur = secs >= 60 ? "\(secs / 60)m \(secs % 60)s" : "\(secs)s"

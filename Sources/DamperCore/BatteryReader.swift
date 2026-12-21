@@ -56,8 +56,19 @@ public struct BatterySnapshot: Sendable, Codable {
         self.temperatureCelsius = temperatureCelsius
     }
 
+    /// True when unplugged and running strictly on battery power.
+    public var isOnBattery: Bool {
+        present && !externalConnected
+    }
+
+    /// True when the battery is actively discharging (either unplugged, or supplementing an underpowered AC adapter).
     public var isDischarging: Bool {
         !externalConnected || (!isCharging && watts < -0.1)
+    }
+
+    /// True when connected to external AC while the battery is slightly supplementing total system draw.
+    public var isSupplementingAC: Bool {
+        externalConnected && !isCharging && watts < -0.5
     }
 
     public var dischargeWatts: Double {
