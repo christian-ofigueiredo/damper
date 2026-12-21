@@ -120,8 +120,8 @@ targets:
       base:
         PRODUCT_NAME: Damper
         PRODUCT_BUNDLE_IDENTIFIER: com.christianfigueiredo.damper
-        MARKETING_VERSION: "0.5.0"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "0.5.1"
+        CURRENT_PROJECT_VERSION: "4"
         ENABLE_APP_SANDBOX: NO
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
     info:

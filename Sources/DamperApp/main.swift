@@ -11,6 +11,9 @@ enum CheckTarget {
 @MainActor
 final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
+    private var statusIcons: [PowerSeverity: NSImage] = [:]
+    private var lastStatusSeverity: PowerSeverity?
+    private var lastStatusTitle: String?
     private var menuPanel: GlassMenuPanel?
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
@@ -94,14 +97,34 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     // MARK: - Status Item (Left click = Glass Panel, Right click = Quick Menu)
 
     private func setupStatusItem() {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+        let mapping: [(PowerSeverity, String)] = [
+            (.calm, "bolt.batteryblock"),
+            (.elevated, "bolt.batteryblock.fill"),
+            (.high, "flame.fill"),
+        ]
+        for (sev, name) in mapping {
+            if let img = NSImage(systemSymbolName: name, accessibilityDescription: "Damper")?.withSymbolConfiguration(cfg) {
+                img.isTemplate = true
+                statusIcons[sev] = img
+            }
+        }
+
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = "com.christianfigueiredo.damper.statusitem"
+        item.isVisible = true
         if let button = item.button {
             button.target = self
             button.action = #selector(handleStatusItemClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageLeading
+            button.contentTintColor = nil
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.image = statusIcons[.calm]
             button.toolTip = "Damper — Left click for live power & processes, right click for menu"
         }
+        lastStatusSeverity = .calm
+        lastStatusTitle = ""
         statusItem = item
     }
 
@@ -207,19 +230,15 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
 
-        let symbolName = model.menuBarSeverity == .calm ? "bolt.batteryblock" : "bolt.batteryblock.fill"
-        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Damper")?.withSymbolConfiguration(cfg)
-        img?.isTemplate = true
-        button.image = img
-
-        switch model.menuBarSeverity {
-        case .calm:
-            button.contentTintColor = nil
-        case .elevated:
-            button.contentTintColor = .systemOrange
-        case .high:
-            button.contentTintColor = .systemRed
+        // NEVER set `button.contentTintColor` or `button.attributedTitle` on NSStatusBarButton!
+        // On macOS 26/27 Liquid Glass menu bars in Light Mode over dark apps/wallpapers, custom tint
+        // colors or attributed foreground colors break template vibrancy and render solid black,
+        // and alternating attributedTitle <-> title across ticks causes status item layout glitches.
+        // Pure template SF Symbols (`isTemplate = true`, `contentTintColor = nil`) + plain `button.title`
+        // inherit live menu bar vibrancy cleanly in every appearance and on every display.
+        if lastStatusSeverity != model.menuBarSeverity {
+            button.image = statusIcons[model.menuBarSeverity] ?? statusIcons[.calm]
+            lastStatusSeverity = model.menuBarSeverity
         }
 
         let labelText: String
@@ -240,29 +259,9 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             labelText = ""
         }
 
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        button.font = font
-
-        if !labelText.isEmpty {
-            switch model.menuBarSeverity {
-            case .calm:
-                // Never pass .foregroundColor: .labelColor on NSStatusBarButton!
-                // In Light Mode over a dark wallpaper/menu bar, .labelColor resolves to black
-                // instead of the menu bar's live white vibrancy. Plain `title` inherits it automatically.
-                button.title = labelText
-            case .elevated:
-                button.attributedTitle = NSAttributedString(
-                    string: labelText,
-                    attributes: [.font: font, .foregroundColor: NSColor.systemOrange]
-                )
-            case .high:
-                button.attributedTitle = NSAttributedString(
-                    string: labelText,
-                    attributes: [.font: font, .foregroundColor: NSColor.systemRed]
-                )
-            }
-        } else {
-            button.title = ""
+        if lastStatusTitle != labelText {
+            button.title = labelText
+            lastStatusTitle = labelText
         }
     }
 

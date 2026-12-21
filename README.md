@@ -13,7 +13,7 @@ Damper correlates live battery discharge wattage, AppleSMC total system power, I
 
 Grab the latest Apple-notarized release for **Apple Silicon Macs (M1/M2/M3/M4+, macOS 15.0+, Liquid Glass on macOS 26/27)** from [GitHub Releases](https://github.com/christian-ofigueiredo/damper/releases/latest):
 
-1. Download **`Damper-0.5.0-arm64.dmg`** (or **`Damper-0.5.0-arm64.zip`**).
+1. Download **`Damper-0.5.1-arm64.dmg`** (or **`Damper-0.5.1-arm64.zip`**).
 2. Drag **Damper.app** into **Applications** and open it.
 3. Optional — symlink the bundled CLI & MCP binary into your `PATH`:
    ```bash

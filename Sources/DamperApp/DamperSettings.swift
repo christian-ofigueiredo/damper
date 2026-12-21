@@ -107,7 +107,7 @@ final class DamperSettings {
     func makeSpikePolicy() -> SpikePolicy {
         SpikePolicy(
             batteryDischargeWattsThreshold: batteryAlertWatts,
-            acSystemWattsThreshold: max(45.0, highAlertWatts + 15.0),
+            acSystemWattsThreshold: max(60.0, highAlertWatts + 30.0),
             appEnergyScoreThreshold: 55.0,
             sustainedSeconds: sustainedSeconds,
             cooldownSeconds: 15.0,
