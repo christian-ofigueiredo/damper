@@ -841,6 +841,57 @@ final class DamperMonitorModel {
             diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 36_000_000,
             fromSystemFallback: true
         )
+        let extraProcs: [ProcessMetrics] = [
+            ProcessMetrics(
+                pid: 1583, ppid: 1, uid: getuid(), name: "Blip",
+                executablePath: "/Applications/Blip.app/Contents/MacOS/Blip",
+                cpuPercent: 1.2, gpuPercent: 0.0, idleWakeupsPerSec: 2, interruptWakeupsPerSec: 40,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 3_950_000_000,
+                fromSystemFallback: false
+            ),
+            ProcessMetrics(
+                pid: 35831, ppid: 1, uid: getuid(), name: "Safari",
+                executablePath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
+                cpuPercent: 4.5, gpuPercent: 1.1, idleWakeupsPerSec: 6, interruptWakeupsPerSec: 95,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 1_120_000_000,
+                fromSystemFallback: false
+            ),
+            ProcessMetrics(
+                pid: 46312, ppid: 1, uid: getuid(), name: "com.apple.WebKit.WebContent",
+                executablePath: "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+                cpuPercent: 8.2, gpuPercent: 0.5, idleWakeupsPerSec: 9, interruptWakeupsPerSec: 120,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 2_380_000_000,
+                fromSystemFallback: false
+            ),
+            ProcessMetrics(
+                pid: 1220, ppid: 1, uid: getuid(), name: "Finder",
+                executablePath: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+                cpuPercent: 0.8, gpuPercent: 0.0, idleWakeupsPerSec: 1, interruptWakeupsPerSec: 12,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 430_000_000,
+                fromSystemFallback: false
+            ),
+            ProcessMetrics(
+                pid: 41002, ppid: 1, uid: getuid(), name: "Spotify",
+                executablePath: "/Applications/Spotify.app/Contents/MacOS/Spotify",
+                cpuPercent: 3.1, gpuPercent: 0.0, idleWakeupsPerSec: 4, interruptWakeupsPerSec: 65,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 690_000_000,
+                fromSystemFallback: false
+            ),
+            ProcessMetrics(
+                pid: 51200, ppid: 1, uid: getuid(), name: "Notes",
+                executablePath: "/System/Applications/Notes.app/Contents/MacOS/Notes",
+                cpuPercent: 0.4, gpuPercent: 0.0, idleWakeupsPerSec: 0, interruptWakeupsPerSec: 8,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 245_000_000,
+                fromSystemFallback: false
+            ),
+            ProcessMetrics(
+                pid: 52300, ppid: 1, uid: getuid(), name: "Terminal",
+                executablePath: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                cpuPercent: 0.9, gpuPercent: 0.0, idleWakeupsPerSec: 1, interruptWakeupsPerSec: 15,
+                diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 180_000_000,
+                fromSystemFallback: false
+            ),
+        ]
 
         let assertions = [
             PowerAssertionInfo(
@@ -857,7 +908,7 @@ final class DamperMonitorModel {
             ),
         ]
 
-        let allProcs = [claudeChild1, claudeChild2, wsProc, agProc, waProc, caProc]
+        let allProcs = [claudeChild1, claudeChild2, wsProc, agProc, waProc, caProc] + extraProcs
         let groups = AppGrouper.group(processes: allProcs, assertions: assertions, totalDischargeWatts: 24.4)
 
         let memFixture = MemorySnapshot(

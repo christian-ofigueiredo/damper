@@ -73,8 +73,8 @@ cat > "$STAGE/Contents/Info.plist" <<PL
 <key>CFBundleDisplayName</key><string>$NAME</string>
 <key>CFBundleExecutable</key><string>Damper</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>5</string>
-<key>CFBundleShortVersionString</key><string>0.5.2</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.5.3</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
@@ -102,7 +102,7 @@ if (( INSTALL )) && (( ! CHECK )); then
     mv "$STAGE" "/Applications/Damper.app"
     mkdir -p "$HOME/.local/bin"
     ln -sf "/Applications/Damper.app/Contents/Helpers/damper" "$HOME/.local/bin/damper"
-    echo "Installed /Applications/Damper.app (v0.5.2) and linked ~/.local/bin/damper"
+    echo "Installed /Applications/Damper.app (v0.5.3) and linked ~/.local/bin/damper"
 else
     echo "Built $STAGE"
 fi

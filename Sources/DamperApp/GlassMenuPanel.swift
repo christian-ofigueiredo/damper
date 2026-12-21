@@ -201,6 +201,7 @@ final class GlassMenuPanel: NSObject {
     // MARK: - Layout
 
     private func layout(keepTop: Bool) {
+        host.view.layoutSubtreeIfNeeded()
         let size = host.view.fittingSize
         guard size.width > 0, size.height > 0 else { return }
         let arrow = Self.arrowHeight

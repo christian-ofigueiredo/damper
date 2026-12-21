@@ -346,9 +346,9 @@ struct PopoverView: View {
     private var nowTabContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let snap = model.snapshot, !snap.groups.isEmpty {
-                let topGroups = Array(snap.groups.prefix(12))
+                let topGroups = Array(snap.groups.prefix(20))
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(Array(topGroups.enumerated()), id: \.element.id) { idx, group in
                             appRow(group)
                             if idx < topGroups.count - 1 {
@@ -361,12 +361,12 @@ struct PopoverView: View {
                     }
                 }
                 .scrollIndicators(.never)
-                .frame(maxHeight: 320)
+                .frame(height: 304)
             } else {
                 Text("Sampling running processes…")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 100, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: 304, alignment: .center)
             }
         }
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -680,9 +680,9 @@ struct PopoverView: View {
 
                 Divider().padding(.horizontal, 12).opacity(0.5)
 
-                let topRAM = Array(snap.groups.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(12))
+                let topRAM = Array(snap.groups.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(20))
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(Array(topRAM.enumerated()), id: \.element.id) { idx, group in
                             memoryAppRow(group, totalRAMBytes: m.totalBytes)
                             if idx < topRAM.count - 1 {
@@ -695,12 +695,12 @@ struct PopoverView: View {
                     }
                 }
                 .scrollIndicators(.never)
-                .frame(maxHeight: 248)
+                .frame(height: 268)
             } else {
                 Text("Sampling memory usage…")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
             }
         }
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -939,7 +939,7 @@ struct PopoverView: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
-            .frame(maxHeight: 224)
+            .frame(height: 256)
 
             Divider().padding(.horizontal, 12).opacity(0.5)
 
@@ -986,7 +986,7 @@ struct PopoverView: View {
                 .frame(maxWidth: .infinity, minHeight: 130)
             } else {
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(Array(model.sleepBlockers.enumerated()), id: \.element.id) { idx, blocker in
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1025,7 +1025,7 @@ struct PopoverView: View {
                     }
                 }
                 .scrollIndicators(.never)
-                .frame(maxHeight: 288)
+                .frame(height: 280)
             }
         }
         .background(cardSurfaceFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
