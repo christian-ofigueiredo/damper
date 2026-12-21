@@ -579,10 +579,10 @@ struct DamperCoreTests {
         #expect(critSnap.pressureLevel == .critical)
         #expect(critSnap.pressurePercent >= 85.0)
 
-        // Live hardware read on this Mac
+        // Live hardware read on this Mac (CI VMs may expose ~7 GB)
         let live = MemoryReader.read()
-        #expect(live.totalGB >= 8.0)
-        #expect(live.usedGB > 1.0)
+        #expect(live.totalGB >= 2.0)
+        #expect(live.usedGB > 0.1)
         #expect(live.usedGB <= live.totalGB)
     }
 
