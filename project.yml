@@ -1,0 +1,150 @@
+name: Damper
+options:
+  deploymentTarget:
+    macOS: "15.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    DEVELOPMENT_TEAM: ZL7RKG6BKR
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+
+targets:
+  CIOReport:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/CIOReport
+    settings:
+      base:
+        PRODUCT_NAME: CIOReport
+        CLANG_ENABLE_MODULES: NO
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
+        SKIP_INSTALL: YES
+
+  DamperCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/DamperCore
+    dependencies:
+      - target: CIOReport
+      - sdk: IOKit.framework
+      - sdk: Security.framework
+      - sdk: ServiceManagement.framework
+      - sdk: libsqlite3.tbd
+    settings:
+      base:
+        PRODUCT_NAME: DamperCore
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
+        SKIP_INSTALL: YES
+
+  DamperCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/DamperCLI
+    dependencies:
+      - target: DamperCore
+      - target: CIOReport
+      - sdk: IOKit.framework
+      - sdk: Security.framework
+      - sdk: ServiceManagement.framework
+      - sdk: libsqlite3.tbd
+    settings:
+      base:
+        PRODUCT_NAME: damper
+        PRODUCT_BUNDLE_IDENTIFIER: com.christianfigueiredo.damper.cli
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        INFOPLIST_FILE: Resources/CLI-Info.plist
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
+        SKIP_INSTALL: YES
+
+  DamperHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/DamperHelper
+    dependencies:
+      - target: DamperCore
+      - target: CIOReport
+      - sdk: IOKit.framework
+      - sdk: Security.framework
+      - sdk: ServiceManagement.framework
+      - sdk: libsqlite3.tbd
+    settings:
+      base:
+        PRODUCT_NAME: com.christianfigueiredo.damper.helper
+        PRODUCT_BUNDLE_IDENTIFIER: com.christianfigueiredo.damper.helper
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        INFOPLIST_FILE: Resources/Helper-Info.plist
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
+        SKIP_INSTALL: YES
+
+  Damper:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/DamperApp
+      - path: Resources/com.christianfigueiredo.damper.helper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchDaemons
+    dependencies:
+      - target: DamperCore
+      - target: CIOReport
+      - sdk: IOKit.framework
+      - sdk: Security.framework
+      - sdk: ServiceManagement.framework
+      - sdk: libsqlite3.tbd
+      - target: DamperCLI
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: DamperHelper
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Library/LaunchServices
+    settings:
+      base:
+        PRODUCT_NAME: Damper
+        PRODUCT_BUNDLE_IDENTIFIER: com.christianfigueiredo.damper
+        MARKETING_VERSION: "0.5.0"
+        CURRENT_PROJECT_VERSION: "3"
+        ENABLE_APP_SANDBOX: NO
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/CIOReport/include"
+    info:
+      path: Resources/App-Info.plist
+      properties:
+        CFBundleName: Damper
+        CFBundleDisplayName: Damper
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: en
+        LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
+        LSApplicationCategoryType: public.app-category.utilities
+        LSUIElement: true
+        NSHighResolutionCapable: true
+        NSPrincipalClass: NSApplication
+        NSHumanReadableCopyright: "MIT License — © 2026 Christian Figueiredo"
+
+schemes:
+  Damper:
+    build:
+      targets:
+        Damper: all
+    run:
+      config: Debug
+    archive:
+      config: Release

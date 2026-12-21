@@ -52,6 +52,7 @@ struct SamplePopoverContent: View {
     }
 }
 
+#if compiler(>=6.2)
 @available(macOS 26.0, *)
 struct SampleLiquidGlassView: View {
     let battery: BatterySnapshot
@@ -64,6 +65,7 @@ struct SampleLiquidGlassView: View {
         }
     }
 }
+#endif
 
 @MainActor
 final class PanelSpikeRunner {
@@ -110,15 +112,20 @@ final class PanelSpikeRunner {
         panel.hasShadow = false
 
         let host: NSHostingController<AnyView>
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             host = NSHostingController(rootView: AnyView(SampleLiquidGlassView(battery: batt, rows: sampleRows)))
         } else {
             host = NSHostingController(rootView: AnyView(SamplePopoverContent(battery: batt, rows: sampleRows)))
         }
+        #else
+        host = NSHostingController(rootView: AnyView(SamplePopoverContent(battery: batt, rows: sampleRows)))
+        #endif
         host.sizingOptions = .preferredContentSize
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 280))
         container.wantsLayer = true
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView(frame: container.bounds)
             glass.cornerRadius = 20
@@ -133,6 +140,14 @@ final class PanelSpikeRunner {
             fx.addSubview(host.view)
             container.addSubview(fx)
         }
+        #else
+        let fx = NSVisualEffectView(frame: container.bounds)
+        fx.material = .popover
+        fx.blendingMode = .behindWindow
+        fx.state = .active
+        fx.addSubview(host.view)
+        container.addSubview(fx)
+        #endif
         panel.contentView = container
         host.view.layoutSubtreeIfNeeded()
         let panelFit = host.view.fittingSize

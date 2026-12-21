@@ -1,24 +1,48 @@
 # Damper
 
-Native macOS 27 Liquid Glass menu bar monitor that catches and stops battery- and memory-draining processes — correlating real discharge wattage, AppleSMC total power, IOReport GPU power, kernel RAM/Swap/Memory Pressure, parent-app energy & memory rollups, idle/interrupt wakeups, per-PID GPU %, sleep-blocking power assertions, 7-day SQLite history, an optional opt-in `SMAppService.daemon` helper, and a local CLI + stdio MCP server.
+Native macOS Liquid Glass menu bar monitor for Apple Silicon that catches and stops battery- and memory-draining processes.
 
-> Currently at **v0.5.0 (Milestone 5)**: installed at `/Applications/Damper.app` + `~/.local/bin/damper` (`damper mcp` for agents).
+Damper correlates live battery discharge wattage, AppleSMC total system power, IOReport GPU power, kernel RAM/Swap/Memory Pressure, parent-app energy & memory rollups, idle/interrupt wakeups, per-PID GPU %, and `IOPM` sleep-blocking assertions — backed by rolling 7-day SQLite history, an optional opt-in `SMAppService.daemon` helper, and a local CLI + stdio MCP server (`damper mcp`).
 
-## Highlights
+<p align="center">
+  <img src="docs/screenshots/popover-now.png" alt="Damper Popover — Power & Live Apps" width="320" />
+  <img src="docs/screenshots/popover-memory.png" alt="Damper Popover — Memory & Swap" width="320" />
+</p>
 
-- **Rootless Hybrid by default (zero passwords):** native `AppleSmartBattery`, `AppleSMC` (`PSTR`/`PDTR`), `IOReport` GPU power, `host_statistics64` + `vm.swapusage` + `kern.memorystatus_vm_pressure_level` RAM & Swap breakdown, `IOAccelerator` per-PID GPU %, `IOPM` sleep-assertion attribution, and `libproc` `proc_pid_rusage` with adaptive `/bin/ps` fallback for system UIDs.
-- **Native macOS 27 Liquid Glass UI:** pre-warmed `NSGlassEffectView` panel (**Now** · **Memory** · **History** · **Sleep**), 60-minute Swift Charts sparkline, stacked Activity Monitor-accurate RAM composition bar (App · Wired · Compressed · Cached · Swap · Pressure), optional **Icon + Watts + RAM** menu bar readout, and an on-demand **7-day Power, Memory & Battery History** window (`⌘1`) with scrubbable **Power & Battery** and **Memory & Swap** charts + **Energy / Memory** consumer rankings.
-- **Graduated safe intervention:** Pause / Resume (`SIGSTOP`/`SIGCONT` with auto-resume on quit), graceful Quit, two-step confirmed Force Quit, `launchd KeepAlive` respawn warnings, and hard guardrails on protected core macOS daemons (`WindowServer`, `kernel_task`, `launchd`, `loginwindow`, etc.).
-- **Optional Deep System Helper (`SMAppService.daemon`):** strictly opt-in under **Settings → Helper & CLI**. Enforces Apple code-signing requirements (`NSXPCConnection.setCodeSigningRequirement`) pinning both Bundle Identifier (`com.christianfigueiredo.damper` / `com.christianfigueiredo.damper.cli`) and Team ID on every XPC peer, adds native `proc_pid_rusage` wakeups/s on root/system PIDs with zero `/bin/ps` spawning, and exposes only a hardcoded 3-service safe restart allowlist (`coreaudiod`, `mds_stores`, `bluetoothd`).
-- **First-class CLI & stdio MCP server (`damper mcp`):** zero embedded AI; 13 JSON-RPC 2.0 tools so agents (Antigravity, Claude Code) can diagnose battery or RAM pressure and safely act on runaway processes.
+## Download
 
-## Build, install & test
+Grab the latest Apple-notarized release for **Apple Silicon Macs (M1/M2/M3/M4+, macOS 15.0+, Liquid Glass on macOS 26/27)** from [GitHub Releases](https://github.com/christian-ofigueiredo/damper/releases/latest):
 
-```bash
-./scripts/make-app.sh --install   # builds, signs inside-out, installs /Applications/Damper.app & links ~/.local/bin/damper
-./scripts/make-app.sh --check     # builds isolated build/Damper Check.app for 2x visual checks
-swift test
-```
+1. Download **`Damper-0.5.0-arm64.dmg`** (or **`Damper-0.5.0-arm64.zip`**).
+2. Drag **Damper.app** into **Applications** and open it.
+3. Optional — symlink the bundled CLI & MCP binary into your `PATH`:
+   ```bash
+   mkdir -p ~/.local/bin
+   ln -sf /Applications/Damper.app/Contents/Helpers/damper ~/.local/bin/damper
+   ```
+
+> `Damper.app`, `Contents/Helpers/damper`, and `Contents/Library/LaunchServices/com.christianfigueiredo.damper.helper` are signed with Developer ID Application, Hardened Runtime, and notarized by Apple.
+
+## Why Damper?
+
+Activity Monitor misses common battery and RAM culprits:
+- **Fragmented helpers:** Electron/Chromium/editor apps split load across 10–60 helper PIDs, hiding the parent app's true cost. Damper rolls nested helpers into their host app while keeping Terminal CLI tools separate.
+- **Short-lived spikes vanish:** Damper runs in the menu bar at `< 1%` of one core and logs 7 days of local SQLite history, catching runaway processes that spiked and calmed down before you looked.
+- **No attribution for system daemons:** Damper resolves `IOPM` sleep blockers (e.g., `coreaudiod` or `runningboardd`) back to the responsible user app and surfaces live AppleSMC Watts + GPU Watts + RAM/Swap Pressure.
+- **Graduated, safe intervention:** **Pause / Resume** (`SIGSTOP`/`SIGCONT`, automatically resumed on quit), graceful **Quit**, two-step confirmed **Force Quit**, `launchd KeepAlive` respawn warnings, and hard guardrails on protected core macOS daemons (`WindowServer`, `kernel_task`, `launchd`, `loginwindow`, etc.).
+
+## Features
+
+- **100% Rootless Hybrid by default (zero passwords):** native `AppleSmartBattery`, `AppleSMC` (`PSTR`/`PDTR`), `IOReport` GPU power, `host_statistics64` + `vm.swapusage` + `kern.memorystatus_vm_pressure_level`, `IOAccelerator` per-PID GPU %, `IOPM` assertions, and `libproc` `proc_pid_rusage` with adaptive `/bin/ps` fallback for non-user UIDs.
+- **Native macOS 27 Liquid Glass menu bar panel:** pre-warmed `NSGlassEffectView` panel with **Now** · **Memory** · **History** · **Sleep** tabs, 60-minute Swift Charts sparkline, stacked Activity Monitor-accurate RAM composition bar (`App` · `Wired` · `Compressed` · `Cached` · `Swap` · `Pressure`), and optional **Icon + Watts + RAM** menu bar readout.
+- **On-demand 7-day Power, Memory & Battery History window (`⌘1`):** scrubbable dual-band **Power & Battery** and **Memory & Swap** charts, **Energy / Memory** consumer rankings, and **Spikes / Sleep Drain / Actions** logs. Releases its memory when closed.
+- **Optional Deep System Helper (`SMAppService.daemon`):** strictly opt-in under **Settings → Helper & CLI**.
+  <p align="center">
+    <img src="docs/screenshots/settings-helper.png" alt="Damper Settings — Optional SMAppService Helper & CLI" width="440" />
+  </p>
+  - **Strict XPC security:** every incoming connection enforces `NSXPCConnection.setCodeSigningRequirement` pinning both Bundle Identifier (`com.christianfigueiredo.damper` / `com.christianfigueiredo.damper.cli`) and Team ID.
+  - **Least-privilege surface:** read-only `proc_pid_rusage` across system UIDs (native wakeups/s on `WindowServer`, `coreaudiod`, `mds_stores` without spawning `/bin/ps`) + a hardcoded 3-service restart allowlist (`coreaudiod`, `mds_stores`, `bluetoothd`). Never accepts arbitrary targets or kills critical macOS processes.
+- **Local CLI & stdio MCP server (`damper mcp`):** zero embedded AI, zero cloud, zero telemetry; 13 JSON-RPC 2.0 tools for AI agents.
 
 ## CLI (`damper`)
 
@@ -41,12 +65,37 @@ damper kill <pid> --force
 damper mcp                        # stdio JSON-RPC 2.0 MCP server (13 tools)
 ```
 
-## Registering the MCP server
+### Registering the MCP server
 
 ```bash
 # Claude Code
-claude mcp add damper -- /Applications/Damper.app/Contents/Helpers/damper mcp
+claude mcp add -s user damper -- /Applications/Damper.app/Contents/Helpers/damper mcp
 ```
+
+Or add to any MCP client config:
+```json
+{
+  "mcpServers": {
+    "damper": {
+      "command": "/Applications/Damper.app/Contents/Helpers/damper",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Build from source
+
+Requires macOS 15+ (Apple Silicon) and Xcode 16+ / Swift 6+.
+
+```bash
+git clone https://github.com/christian-ofigueiredo/damper.git
+cd damper
+swift test
+./scripts/make-app.sh --install   # builds, signs with your local Apple Development identity, installs /Applications/Damper.app
+```
+
+> Contributors building the optional `SMAppService` helper with their own Apple Team ID can override `defaultTeamID` in `Sources/DamperCore/HelperProtocol.swift` (or `DEVELOPMENT_TEAM` in `project.yml`).
 
 ## License
 

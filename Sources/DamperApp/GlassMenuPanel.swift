@@ -79,6 +79,7 @@ final class GlassMenuPanel: NSObject {
         glassContent.addSubview(host.view)
 
         let glass: NSView
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let v = NSGlassEffectView()
             v.cornerRadius = 0
@@ -94,6 +95,15 @@ final class GlassMenuPanel: NSObject {
             v.addSubview(glassContent)
             glass = v
         }
+        #else
+        let v = NSVisualEffectView()
+        v.material = .popover
+        v.blendingMode = .behindWindow
+        v.state = .active
+        glassContent.autoresizingMask = [.width, .height]
+        v.addSubview(glassContent)
+        glass = v
+        #endif
         self.glassEffectView = glass
         glass.autoresizingMask = [.width, .height]
 
@@ -261,10 +271,12 @@ final class GlassMenuPanel: NSObject {
         rim.frame = glassRect
         rim.shape.path = shape
         let dark = panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *), let gv = glassEffectView as? NSGlassEffectView {
             // Keep Light Mode glass luminous and legible even when opened over dark apps/wallpapers.
             gv.tintColor = dark ? nil : NSColor.white.withAlphaComponent(0.55)
         }
+        #endif
         rim.shape.strokeColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.14)).cgColor
         CATransaction.commit()
     }

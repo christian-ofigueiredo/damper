@@ -1,6 +1,8 @@
 .build/
 .swiftpm/
+Damper.xcodeproj/
 build/
+dist/
 logs/
 *.xcuserdata
 .DS_Store
