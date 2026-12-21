@@ -4,8 +4,8 @@ import Observation
 import ServiceManagement
 
 public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Sendable {
-    case iconAndWatts = "icon_and_watts"
     case iconWattsAndRAM = "icon_watts_ram"
+    case iconAndWatts = "icon_and_watts"
     case wattsOnBatteryOnly = "watts_on_battery"
     case iconOnly = "icon_only"
 
@@ -13,8 +13,8 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .iconAndWatts: return "Icon + Watts"
         case .iconWattsAndRAM: return "Icon + Watts + RAM"
+        case .iconAndWatts: return "Icon + Watts"
         case .wattsOnBatteryOnly: return "Watts on battery only"
         case .iconOnly: return "Icon only"
         }
@@ -74,8 +74,8 @@ final class DamperSettings {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let styleRaw = defaults.string(forKey: Keys.menuBarStyle) ?? MenuBarDisplayStyle.iconAndWatts.rawValue
-        self.menuBarStyle = MenuBarDisplayStyle(rawValue: styleRaw) ?? .iconAndWatts
+        let styleRaw = defaults.string(forKey: Keys.menuBarStyle) ?? MenuBarDisplayStyle.iconWattsAndRAM.rawValue
+        self.menuBarStyle = MenuBarDisplayStyle(rawValue: styleRaw) ?? .iconWattsAndRAM
 
         let interval = defaults.double(forKey: Keys.backgroundInterval)
         self.backgroundIntervalSeconds = interval >= 2.0 ? interval : 5.0
