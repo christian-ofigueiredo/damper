@@ -13,8 +13,6 @@ enum PowerSeverity: Equatable, Sendable {
 enum PopoverTab: String, CaseIterable, Identifiable {
     case now = "Now"
     case memory = "Memory"
-    case history = "History"
-    case sleep = "Sleep"
 
     var id: String { rawValue }
 }
@@ -557,7 +555,8 @@ final class DamperMonitorModel {
     var onMenuBarUpdate: (() -> Void)?
 
     private var worker: TelemetryWorker?
-    private var isPanelVisible: Bool = false
+    private var isPanelVisible = false
+    private var isWindowVisible = false
     private let isCheckMode: Bool
     private var bannerDismissTask: Task<Void, Never>?
     private var confirmationResetTask: Task<Void, Never>?
@@ -657,11 +656,21 @@ final class DamperMonitorModel {
     func setPanelVisible(_ visible: Bool) {
         guard isPanelVisible != visible else { return }
         isPanelVisible = visible
-        if !visible {
-            clearExpandedSelection()
-        }
+        if !visible { clearExpandedSelection() }
+        updateVisibility(opened: visible)
+    }
+
+    /// The Sleep page is live too, so an open window keeps the readings coming.
+    func setWindowVisible(_ visible: Bool) {
+        guard isWindowVisible != visible else { return }
+        isWindowVisible = visible
+        updateVisibility(opened: visible)
+    }
+
+    private func updateVisibility(opened: Bool) {
         guard !isCheckMode else { return }
-        worker?.updateConfig({ $0.panelVisible = visible }, reschedule: true, triggerImmediateFull: visible)
+        let watched = isPanelVisible || isWindowVisible
+        worker?.updateConfig({ $0.panelVisible = watched }, reschedule: true, triggerImmediateFull: opened)
     }
 
     func clearExpandedSelection() {

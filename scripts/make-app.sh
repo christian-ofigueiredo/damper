@@ -16,10 +16,13 @@ for arg in "$@"; do
     esac
 done
 
-swift build -c release --product DamperApp
-swift build -c release --product damper
+# SwiftPM stamps the binary with the deployment target as its SDK, and macOS then gives the window its
+# older controls. Say which SDK it was really built with.
+SDK=(-Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$(xcrun --show-sdk-version)")
+swift build -c release --product DamperApp "${SDK[@]}"
+swift build -c release --product damper "${SDK[@]}"
 if (( ! CHECK )); then
-    swift build -c release --product damper-helper
+    swift build -c release --product damper-helper "${SDK[@]}"
 fi
 
 if (( CHECK )); then

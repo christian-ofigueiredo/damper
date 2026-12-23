@@ -282,7 +282,7 @@ enum CLI {
             let memMB = Double(g.memoryBytes) / (1024.0 * 1024.0)
             print("\(pad(g.displayName, 24)) \(pad("\(g.processCount)", 4, right: true)) \(pad("\(g.primaryPID)", 6, right: true)) \(pad(String(format: "%.1f", g.cpuPercent), 6, right: true)) \(pad(String(format: "%.1f", g.gpuPercent), 6, right: true)) \(pad(String(format: "%.0f", g.interruptWakeupsPerSec), 7, right: true)) \(pad(String(format: "%.0f", memMB), 7, right: true)) \(pad(String(format: "%.1f", g.energyScore), 6, right: true)) \(pad(wattsText(g.estimatedWatts, estimated: g.wattsEstimated), 8, right: true)) \(flags.joined(separator: ","))")
         }
-        print(String(format: "Apps %.2f W · Screens, idle & other %.2f W   (~ estimated from CPU time)", snap.appsWatts, snap.baseWatts))
+        print(String(format: "Apps %.2f W · Screens & idle %.2f W   (~ estimated from CPU time)", snap.appsWatts, snap.baseWatts))
         return 0
     }
 

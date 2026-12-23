@@ -7,8 +7,8 @@ import SwiftUI
 /// smoothness — avoiding NSPopover's main-thread frame jitter while keeping native glass refraction.
 @MainActor
 final class GlassMenuPanel: NSObject {
-    /// Concentric outer corner radius: 12 pt inner card + 16 pt outer padding = 28 pt.
-    static let radius: CGFloat = 28
+    /// Cards of 10, 20 in: 10 + 20, so every corner turns around one centre.
+    static let radius: CGFloat = 30
     private static let sideShadowRoom: CGFloat = 48
     private static let bottomShadowRoom: CGFloat = 60
     private static let topRoom: CGFloat = 1
@@ -310,7 +310,7 @@ final class GlassMenuPanel: NSObject {
             x = min(max(x, visible.minX + 8), visible.maxX - 8 - size.width)
             let tip = min(rect.minY, visible.maxY) - Self.menuBarGap
             origin = NSPoint(x: x - Self.sideShadowRoom, y: tip + Self.topRoom - frameSize.height)
-            let limit = Self.radius + Self.arrowHalf
+            let limit = Self.radius * 1.53 + Self.arrowHalf // a continuous corner starts further out than its radius
             tipX = min(max(rect.midX - x, limit), size.width - limit)
         } else {
             origin = panel.frame.origin
@@ -370,35 +370,28 @@ final class GlassMenuPanel: NSObject {
             gv.tintColor = dark ? nil : NSColor.white.withAlphaComponent(0.55)
         }
         #endif
-        rim.shape.strokeColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.14)).cgColor
+        rim.shape.strokeColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.16)).cgColor
         CATransaction.commit()
     }
 
     static func backing(dark: Bool) -> NSColor {
-        dark ? NSColor(white: 0.12, alpha: 0.62) : NSColor(white: 0.97, alpha: 0.78)
+        dark ? Theme.rgb(0x131314, 0.9) : Theme.rgb(0xF1F1F1, 0.9)
     }
 
     private static func outline(width w: CGFloat, body h: CGFloat, tipX ax: CGFloat) -> CGPath {
-        let r = radius
         let a = arrowHalf
+        let body = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: radius, style: .continuous).cgPath
         let p = CGMutablePath()
-        p.move(to: CGPoint(x: r, y: 0))
-        p.addLine(to: CGPoint(x: w - r, y: 0))
-        p.addArc(tangent1End: CGPoint(x: w, y: 0), tangent2End: CGPoint(x: w, y: r), radius: r)
-        p.addLine(to: CGPoint(x: w, y: h - r))
-        p.addArc(tangent1End: CGPoint(x: w, y: h), tangent2End: CGPoint(x: w - r, y: h), radius: r)
+        p.move(to: CGPoint(x: ax - a, y: h - 4))
+        p.addLine(to: CGPoint(x: ax + a, y: h - 4))
         p.addLine(to: CGPoint(x: ax + a, y: h))
         p.addQuadCurve(to: CGPoint(x: ax + a * 0.55, y: h + 3.0), control: CGPoint(x: ax + a * 0.72, y: h))
         p.addLine(to: CGPoint(x: ax + 3.0, y: h + 10.6))
         p.addQuadCurve(to: CGPoint(x: ax - 3.0, y: h + 10.6), control: CGPoint(x: ax, y: h + arrowHeight + 1.0))
         p.addLine(to: CGPoint(x: ax - a * 0.55, y: h + 3.0))
         p.addQuadCurve(to: CGPoint(x: ax - a, y: h), control: CGPoint(x: ax - a * 0.72, y: h))
-        p.addLine(to: CGPoint(x: r, y: h))
-        p.addArc(tangent1End: CGPoint(x: 0, y: h), tangent2End: CGPoint(x: 0, y: h - r), radius: r)
-        p.addLine(to: CGPoint(x: 0, y: r))
-        p.addArc(tangent1End: CGPoint(x: 0, y: 0), tangent2End: CGPoint(x: r, y: 0), radius: r)
         p.closeSubpath()
-        return p
+        return body.union(p)
     }
 
     // MARK: - Animation

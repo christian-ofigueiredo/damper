@@ -2,13 +2,6 @@ import AppKit
 import DamperCore
 import SwiftUI
 
-enum CheckTarget {
-    case popover
-    case popoverTransition
-    case history
-    case settings
-}
-
 @MainActor
 final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
@@ -16,48 +9,24 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var lastStatusSeverity: PowerSeverity?
     private var lastStatusTitle: String?
     private var menuPanel: GlassMenuPanel?
-    private var settingsWindow: NSWindow?
-    private var historyWindow: NSWindow?
+    private var window: NSWindow?
+    private var windowState: WindowState?
     private var historyModel: HistoryWindowModel?
-    private var checkWindow: NSWindow?
     private var model: DamperMonitorModel!
     private var settings: DamperSettings!
+    private let check: CheckRun?
 
-    private let checkTarget: CheckTarget
-    private let checkAppearance: NSAppearance.Name?
-    private let checkTab: PopoverTab
-    private let checkSettingsTab: SettingsTab
-    private let checkChartMode: HistoryChartMode
-    private let checkExpanded: Bool
-    private let checkOutPath: String?
-    private let isCheckMode: Bool
-
-    init(
-        checkTarget: CheckTarget = .popover,
-        checkAppearance: NSAppearance.Name? = nil,
-        checkTab: PopoverTab = .now,
-        checkSettingsTab: SettingsTab = .general,
-        checkChartMode: HistoryChartMode = .power,
-        checkExpanded: Bool = false,
-        checkOutPath: String? = nil
-    ) {
-        self.checkTarget = checkTarget
-        self.checkAppearance = checkAppearance
-        self.checkTab = checkTab
-        self.checkSettingsTab = checkSettingsTab
-        self.checkChartMode = checkChartMode
-        self.checkExpanded = checkExpanded
-        self.checkOutPath = checkOutPath
-        self.isCheckMode = (checkAppearance != nil)
+    init(check: CheckRun?) {
+        self.check = check
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings = DamperSettings()
-        model = DamperMonitorModel(settings: settings, checkMode: isCheckMode)
+        model = DamperMonitorModel(settings: settings, checkMode: check != nil)
 
-        if isCheckMode {
-            runCheckCapture()
+        if let check {
+            runCheck(check)
             return
         }
 
@@ -81,18 +50,15 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let closing = notification.object as? NSWindow else { return }
-        if closing === historyWindow {
-            historyWindow = nil
-            historyModel = nil
-        }
+        guard let closing = notification.object as? NSWindow, closing === window else { return }
+        model.setWindowVisible(false)
+        window = nil
+        windowState = nil
+        historyModel = nil
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        guard let win = notification.object as? NSWindow else { return }
-        if win === settingsWindow {
-            model?.refreshHelperStatus()
-        }
+        model?.refreshHelperStatus()
     }
 
     // MARK: - Status Item (Left click = Glass Panel, Right click = Quick Menu)
@@ -130,18 +96,11 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func setupGlassPanel() {
-        let root = PopoverView(
+        let root = PanelView(
             model: model,
-            onOpenHistory: { [weak self] in
-                self?.openHistoryWindow()
-            },
-            onOpenSettings: { [weak self] tab in
-                self?.openSettingsWindow(tab: tab)
-            },
+            onOpenWindow: { [weak self] page in self?.openWindow(page) },
             onQuit: { NSApp.terminate(nil) },
-            onSizeChange: { [weak self] newSize in
-                self?.menuPanel?.updateMeasuredContentSize(newSize)
-            }
+            onSizeChange: { [weak self] in self?.menuPanel?.updateMeasuredContentSize($0) }
         )
         let panel = GlassMenuPanel(rootView: AnyView(root))
         panel.onClose = { [weak self] in
@@ -188,12 +147,12 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         menu.addItem(header)
         menu.addItem(.separator())
 
-        let historyItem = NSMenuItem(title: "Power & Battery History…", action: #selector(openHistoryAction), keyEquivalent: "1")
+        let historyItem = NSMenuItem(title: "History…", action: #selector(openHistoryAction), keyEquivalent: "1")
         historyItem.target = self
         menu.addItem(historyItem)
 
         if model.areAlertsCurrentlyPaused {
-            let resumeAlerts = NSMenuItem(title: "Resume Runaway Alerts", action: #selector(resumeAlertsAction), keyEquivalent: "")
+            let resumeAlerts = NSMenuItem(title: "Turn Alerts On", action: #selector(resumeAlertsAction), keyEquivalent: "")
             resumeAlerts.target = self
             menu.addItem(resumeAlerts)
         } else {
@@ -223,11 +182,11 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         statusItem?.menu = nil
     }
 
-    @objc private func openHistoryAction() { openHistoryWindow() }
+    @objc private func openHistoryAction() { openWindow(.history) }
     @objc private func muteAlerts1hAction() { model.pauseAlerts(minutes: 60) }
     @objc private func resumeAlertsAction() { model.pauseAlerts(minutes: 0) }
     @objc private func resumeAllPausedAction() { model.resumeAllPaused() }
-    @objc private func openSettingsAction() { openSettingsWindow() }
+    @objc private func openSettingsAction() { openWindow(.settings) }
     @objc private func quitAction() { NSApp.terminate(nil) }
 
     private func updateStatusItemAppearance() {
@@ -297,76 +256,60 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         win.setFrameOrigin(origin)
     }
 
-    private func openHistoryWindow() {
-        let targetScreen = activeTargetScreen()
-        let win: NSWindow
-        if let existing = historyWindow {
+    private func openWindow(_ page: WindowPage) {
+        let target = activeTargetScreen()
+        model.refreshHelperStatus()
+        if let window {
+            windowState?.page = page
             historyModel?.reload()
-            if existing.isMiniaturized { existing.deminiaturize(nil) }
-            win = existing
+            if window.isMiniaturized { window.deminiaturize(nil) }
         } else {
-            let hm = HistoryWindowModel()
-            let view = HistoryWindowView(historyModel: hm, alertWattsThreshold: settings.batteryAlertWatts)
-            let host = NSHostingController(rootView: view)
-            let created = NSWindow(contentViewController: host)
-            created.title = "Damper History"
-            created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            created.minSize = NSSize(width: 780, height: 668)
-            created.setContentSize(NSSize(width: 880, height: 700))
-            created.collectionBehavior = [.moveToActiveSpace]
-            created.isReleasedWhenClosed = false
+            let (created, state, history) = makeWindow(page: page, checkMode: false)
             created.delegate = self
-            centerWindow(created, on: targetScreen)
-
-            historyModel = hm
-            historyWindow = created
-            win = created
+            centerWindow(created, on: target)
+            window = created
+            windowState = state
+            historyModel = history
+            history.reload()
         }
-
-        // Order the destination window front BEFORE ordering out the accessory menu panel so
-        // WindowServer never sees Damper drop to 0 visible windows and hand focus back to another app.
+        // The window comes to the front before the panel goes: with no window left for a moment, macOS
+        // would hand the keyboard to another app.
         NSApp.activate()
-        win.makeKeyAndOrderFront(nil)
-        win.orderFrontRegardless()
+        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+        model.setWindowVisible(true)
         menuPanel?.close(restoreFocus: false, immediate: true)
     }
 
-    private func openSettingsWindow(tab: SettingsTab = .general) {
-        let targetScreen = activeTargetScreen()
-        model.refreshHelperStatus()
-        let view = SettingsView(model: model, initialTab: tab) { [weak self] in
-            self?.model.syncPolicyFromSettings()
-        }
-
-        let win: NSWindow
-        if let existing = settingsWindow {
-            existing.contentViewController = NSHostingController(rootView: view)
-            if existing.isMiniaturized { existing.deminiaturize(nil) }
-            win = existing
-        } else {
-            let host = NSHostingController(rootView: view)
-            let created = NSWindow(contentViewController: host)
-            created.title = "Damper Settings"
-            created.styleMask = [.titled, .closable]
-            created.collectionBehavior = [.moveToActiveSpace]
-            created.isReleasedWhenClosed = false
-            created.delegate = self
-            centerWindow(created, on: targetScreen)
-            settingsWindow = created
-            win = created
-        }
-
-        NSApp.activate()
-        win.makeKeyAndOrderFront(nil)
-        win.orderFrontRegardless()
-        menuPanel?.close(restoreFocus: false, immediate: true)
+    private func makeWindow(page: WindowPage, checkMode: Bool) -> (NSWindow, WindowState, HistoryWindowModel) {
+        let state = WindowState()
+        state.page = page
+        let history = HistoryWindowModel(checkMode: checkMode)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: MainWindowView.size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false
+        )
+        window.title = "Damper"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        // An empty toolbar makes the title bar tall enough for the controls to sit 26 from the top.
+        window.toolbar = NSToolbar()
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+        window.isMovableByWindowBackground = true
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: MainWindowView(state: state, model: model, history: history))
+        window.contentMinSize = MainWindowView.minSize
+        window.setContentSize(MainWindowView.size)
+        return (window, state, history)
     }
 
     private func setupMainMenu() {
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Power & Battery History…", action: #selector(openHistoryAction), keyEquivalent: "1")
+        appMenu.addItem(withTitle: "History…", action: #selector(openHistoryAction), keyEquivalent: "1")
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -376,208 +319,75 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         NSApp.mainMenu = mainMenu
     }
 
-    // MARK: - Non-Intrusive Check Mode (Light & Dark 2x screenshot verification)
+    // MARK: - Drawing check (made-up data, never the user's history)
 
-    private func runCheckCapture() {
-        guard let appearance = checkAppearance else {
-            NSApp.terminate(nil)
-            return
-        }
-
-        // Pick built-in display when available (fallback to main screen).
-        let targetScreen = NSScreen.screens.first(where: {
-            $0.localizedName.localizedCaseInsensitiveContains("Built-in")
-        }) ?? NSScreen.main ?? NSScreen.screens.first!
-
-        switch checkTarget {
-        case .popover:
-            model.loadCheckFixture(expandedFirstApp: checkExpanded)
-            model.selectedTab = checkTab
-
-            let root = PopoverView(
-                model: model,
-                onOpenHistory: {},
-                onOpenSettings: { _ in },
-                onQuit: {},
-                onSizeChange: { [weak self] in self?.menuPanel?.updateMeasuredContentSize($0) }
-            )
+    private func runCheck(_ check: CheckRun) {
+        // The built-in display when there is one: a check must not cover the screens in use.
+        let screen = NSScreen.screens.first { $0.localizedName.localizedCaseInsensitiveContains("Built-in") } ?? NSScreen.main ?? NSScreen.screens[0]
+        model.loadCheckFixture(expandedFirstApp: check.expanded)
+        let shown: NSWindow
+        if let page = check.page {
+            let (window, _, history) = makeWindow(page: page, checkMode: true)
+            history.loadSyntheticFixture()
+            if check.tab == .memory { history.chartMode = .memory }
+            if let size = check.size { window.setContentSize(size) }
+            window.appearance = NSAppearance(named: check.appearance)
+            let frame = screen.visibleFrame
+            window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2, y: frame.midY - window.frame.height / 2))
+            window.orderFront(nil)
+            self.window = window
+            historyModel = history
+            shown = window
+        } else {
+            model.selectedTab = check.tab
+            let root = PanelView(model: model, onOpenWindow: { _ in }, onQuit: {},
+                                 onSizeChange: { [weak self] in self?.menuPanel?.updateMeasuredContentSize($0) })
             let panel = GlassMenuPanel(rootView: AnyView(root))
             menuPanel = panel
-            panel.showForCheck(on: targetScreen, appearance: appearance)
-
-            captureAndQuit(windowProvider: { [weak self] in self?.menuPanel?.window }, delay: 0.35)
-
-        case .popoverTransition:
-            // Simulate cold launch (snapshot == nil on Now) -> live data arrives -> switch to target tab!
-            model.selectedTab = .now
-            let root = PopoverView(
-                model: model,
-                onOpenHistory: {},
-                onOpenSettings: { _ in },
-                onQuit: {},
-                onSizeChange: { [weak self] in self?.menuPanel?.updateMeasuredContentSize($0) }
-            )
-            let panel = GlassMenuPanel(rootView: AnyView(root))
-            menuPanel = panel
-            panel.showForCheck(on: targetScreen, appearance: appearance)
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self else { return }
-                self.model.loadCheckFixture(expandedFirstApp: false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                    guard let self else { return }
-                    self.model.selectedTab = self.checkTab
-                    if self.checkExpanded, let first = self.model.displayedMemoryGroups.first ?? self.model.displayedNowGroups.first {
-                        self.model.toggleExpand(group: first)
-                    }
-                    self.captureAndQuit(windowProvider: { [weak self] in self?.menuPanel?.window }, delay: 0.30)
-                }
-            }
-
-        case .history:
-            let hm = HistoryWindowModel(checkMode: true)
-            hm.chartMode = checkChartMode
-            hm.consumerSort = (checkChartMode == .memory) ? .memory : .energy
-            hm.reloadSyncForCheck(ensureMemorySeries: checkChartMode == .memory)
-            historyModel = hm
-
-            let view = HistoryWindowView(historyModel: hm, alertWattsThreshold: settings.batteryAlertWatts)
-            let host = NSHostingController(rootView: view)
-            let win = NSWindow(contentViewController: host)
-            win.title = "Damper History"
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            win.setContentSize(NSSize(width: 880, height: 700))
-            win.appearance = NSAppearance(named: appearance)
-            win.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
-            let frame = targetScreen.visibleFrame
-            win.setFrameOrigin(NSPoint(
-                x: frame.midX - win.frame.width / 2,
-                y: frame.midY - win.frame.height / 2
-            ))
-            win.orderFront(nil)
-            checkWindow = win
-
-            captureAndQuit(windowProvider: { [weak self] in self?.checkWindow }, delay: 0.45)
-
-        case .settings:
-            model.helperStatus = .notRegistered
-            let view = SettingsView(model: model, initialTab: checkSettingsTab, onSettingsChanged: {})
-            let host = NSHostingController(rootView: view)
-            let win = NSWindow(contentViewController: host)
-            win.title = "Damper Settings"
-            win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 520, height: 625))
-            win.appearance = NSAppearance(named: appearance)
-            win.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
-            let frame = targetScreen.visibleFrame
-            win.setFrameOrigin(NSPoint(
-                x: frame.midX - win.frame.width / 2,
-                y: frame.midY - win.frame.height / 2
-            ))
-            win.orderFront(nil)
-            checkWindow = win
-
-            captureAndQuit(windowProvider: { [weak self] in self?.checkWindow }, delay: 0.40)
+            panel.showForCheck(on: screen, appearance: check.appearance)
+            shown = panel.window
         }
-    }
-
-    private func captureAndQuit(windowProvider: @escaping @MainActor () -> NSWindow?, delay: Double) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let win = windowProvider() else {
-                NSApp.terminate(nil)
-                return
-            }
-            if let outPath = self.checkOutPath {
-                let wid = win.windowNumber
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                proc.arguments = ["-x", "-o", "-l", "\(wid)", outPath]
-                try? proc.run()
-                proc.waitUntilExit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+            if let path = check.output {
+                let capture = Process()
+                capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-l", "\(shown.windowNumber)", path]
+                try? capture.run()
+                capture.waitUntilExit()
             }
             NSApp.terminate(nil)
         }
     }
 }
 
-// MARK: - Entry Point
+/// `--check dark|light [--page history|sleep|settings] [--tab memory] [--expanded] [--size 780x640] [--out file.png]`
+struct CheckRun {
+    var appearance: NSAppearance.Name = .darkAqua
+    var page: WindowPage?
+    var tab: PopoverTab = .now
+    var expanded = false
+    var size: NSSize?
+    var output: String?
 
-let cliArgs = Array(CommandLine.arguments.dropFirst())
-var checkTarget: CheckTarget = .popover
-var checkAppearance: NSAppearance.Name? = nil
-var checkTab: PopoverTab = .now
-var checkSettingsTab: SettingsTab = .general
-var checkChartMode: HistoryChartMode = .power
-var checkExpanded = false
-var checkOutPath: String? = nil
-
-var idx = 0
-while idx < cliArgs.count {
-    switch cliArgs[idx] {
-    case "--check":
-        if idx + 1 < cliArgs.count {
-            checkTarget = .popover
-            checkAppearance = (cliArgs[idx + 1].lowercased() == "light") ? .aqua : .darkAqua
-            idx += 1
+    init?(arguments: [String]) {
+        func value(_ name: String) -> String? {
+            guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
+            return arguments[i + 1]
         }
-    case "--check-transition":
-        if idx + 1 < cliArgs.count {
-            checkTarget = .popoverTransition
-            checkAppearance = (cliArgs[idx + 1].lowercased() == "light") ? .aqua : .darkAqua
-            idx += 1
+        guard let look = value("--check") else { return nil }
+        appearance = look == "light" ? .aqua : .darkAqua
+        page = value("--page").flatMap { name in WindowPage.allCases.first { $0.rawValue.lowercased() == name } }
+        if value("--tab") == "memory" { tab = .memory }
+        expanded = arguments.contains("--expanded")
+        if let parts = value("--size")?.split(separator: "x").compactMap({ Double($0) }), parts.count == 2 {
+            size = NSSize(width: parts[0], height: parts[1])
         }
-    case "--check-history":
-        if idx + 1 < cliArgs.count {
-            checkTarget = .history
-            checkAppearance = (cliArgs[idx + 1].lowercased() == "light") ? .aqua : .darkAqua
-            idx += 1
-        }
-    case "--check-settings":
-        if idx + 1 < cliArgs.count {
-            checkTarget = .settings
-            checkAppearance = (cliArgs[idx + 1].lowercased() == "light") ? .aqua : .darkAqua
-            idx += 1
-        }
-    case "--tab":
-        if idx + 1 < cliArgs.count {
-            let v = cliArgs[idx + 1].lowercased()
-            if v == "memory" || v == "ram" { checkTab = .memory }
-            else if v == "history" { checkTab = .history }
-            else if v == "sleep" { checkTab = .sleep }
-            else if v == "helper" { checkSettingsTab = .helper }
-            else if v == "general" { checkSettingsTab = .general }
-            else { checkTab = .now }
-            idx += 1
-        }
-    case "--chart":
-        if idx + 1 < cliArgs.count {
-            let v = cliArgs[idx + 1].lowercased()
-            checkChartMode = (v == "memory" || v == "ram") ? .memory : .power
-            idx += 1
-        }
-    case "--expanded":
-        checkExpanded = true
-    case "--out":
-        if idx + 1 < cliArgs.count {
-            checkOutPath = cliArgs[idx + 1]
-            idx += 1
-        }
-    default:
-        break
+        output = value("--out")
     }
-    idx += 1
 }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = DamperAppDelegate(
-    checkTarget: checkTarget,
-    checkAppearance: checkAppearance,
-    checkTab: checkTab,
-    checkSettingsTab: checkSettingsTab,
-    checkChartMode: checkChartMode,
-    checkExpanded: checkExpanded,
-    checkOutPath: checkOutPath
-)
+let delegate = DamperAppDelegate(check: CheckRun(arguments: Array(CommandLine.arguments.dropFirst())))
 app.delegate = delegate
 app.run()
