@@ -299,7 +299,10 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         window.isMovableByWindowBackground = true
         window.collectionBehavior = [.moveToActiveSpace]
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: MainWindowView(state: state, model: model, history: history))
+        let host = NSHostingView(rootView: MainWindowView(state: state, model: model, history: history))
+        // The window decides its size. Left to the view, the title bar's height was added to the smallest one.
+        host.sizingOptions = []
+        window.contentView = host
         window.contentMinSize = MainWindowView.minSize
         window.setContentSize(MainWindowView.size)
         return (window, state, history)

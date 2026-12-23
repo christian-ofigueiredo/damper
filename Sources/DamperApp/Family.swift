@@ -29,6 +29,8 @@ enum Theme {
     static let inverse = token(rgb(0xF1F1F1), rgb(0x040404))
     static let accent = token(rgb(0xA00A00), rgb(0xD41101))
     static let onAccent = Color(nsColor: rgb(0xF1F1F1))
+    /// The red for words and marks: lighter than the keys' in the dark, where the accent is too deep to read.
+    static let attention = token(rgb(0xA00A00), rgb(0xDD3D3D))
     static let scroller = token(rgb(0x040404, 0.22), rgb(0xF1F1F1, 0.24))
 
     /// Memory pressure is a state with a colour of its own; Normal has none.
@@ -56,6 +58,16 @@ enum Theme {
             titleDescriptor, [kCTFontVariationAttribute: [weightAxis: 700]] as CFDictionary)
         return Font(CTFontCreateWithFontDescriptor(bold, size, nil))
     }
+}
+
+/// Distances between the letters themselves, as box spacings: a 13 pt line keeps 2.6 under its baseline and 1.3 over
+/// its capitals, a 12 pt line 2.4 and 1.2.
+enum Space {
+    static let titleToCaption: CGFloat = 4.2 // 8
+    static let labelToBar: CGFloat = 7.4 // 10
+    static let barToCaption: CGFloat = 6.8 // 8
+    static let captionToNext: CGFloat = 20.3 // 24
+    static let ruleToHeading: CGFloat = 22.8 // 24
 }
 
 enum Motion {
@@ -171,6 +183,7 @@ struct Key: ButtonStyle {
                     .lineLimit(1)
             }
             .capsCentred(size)
+            .offset(x: 0.25) // the last letter's tracking is not part of the word
             .foregroundStyle(label)
             .fixedSize()
             .padding(.horizontal, style.width == nil ? style.height / 2 : 0)
@@ -193,6 +206,7 @@ struct KeyIcon: View {
     var body: some View {
         Image(systemName: name)
             .font(.system(size: size, weight: .semibold))
+            .offset(x: -0.25, y: -0.45)
             .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 3.85 }
             .alignmentGuide(.lastTextBaseline) { $0.height / 2 + 3.85 }
     }
@@ -218,13 +232,22 @@ struct ConfirmKey: View {
 struct Segments<Value: Hashable>: View {
     let items: [(value: Value, label: String)]
     @Binding var value: Value
-    var segmentWidth: CGFloat
+    /// Nil fills the width it is given.
+    var segmentWidth: CGFloat?
     @Environment(\.isFocused) private var focused
     @State private var hovered: Value?
 
     var body: some View {
+        if let segmentWidth {
+            track(segmentWidth)
+        } else {
+            GeometryReader { geo in track((geo.size.width - 4) / CGFloat(items.count)) }.frame(height: 30)
+        }
+    }
+
+    private func track(_ segmentWidth: CGFloat) -> some View {
         let index = CGFloat(items.firstIndex { $0.value == value } ?? 0)
-        ZStack(alignment: .leading) {
+        return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.ink)
                 .frame(width: segmentWidth, height: 26)
                 .offset(x: index * segmentWidth)
@@ -255,17 +278,34 @@ struct Segments<Value: Hashable>: View {
 
 struct FamilySwitch: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule().fill(configuration.isOn ? Theme.ink : Theme.quietKey)
-                Circle().fill(Theme.tile).frame(width: 20, height: 20).padding(2)
+        Button { configuration.isOn.toggle() } label: { EmptyView() }
+            .buttonStyle(Track(on: configuration.isOn))
+            .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+
+    private struct Track: ButtonStyle {
+        let on: Bool
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.isFocused) private var focused
+        @State private var hovered = false
+
+        func makeBody(configuration: Configuration) -> some View {
+            // Disabled keeps the track and draws the knob in the disabled tone, so it still reads as a switch.
+            let track = on ? (enabled ? Theme.ink : Theme.disabled) : Theme.quietKey
+            let knob = enabled || on ? Theme.tile : Theme.disabled
+            let veil = configuration.isPressed ? 0.10 : (hovered && enabled ? 0.06 : 0)
+            ZStack(alignment: on ? .trailing : .leading) {
+                Capsule().fill(track)
+                Capsule().fill((on ? Theme.tile : Theme.ink).opacity(veil))
+                Circle().fill(knob).frame(width: 20, height: 20).padding(2)
             }
             .frame(width: 40, height: 24)
             .contentShape(Capsule())
-            .animation(Motion.move, value: configuration.isOn)
+            .focusRing(focused, radius: 12)
+            .onHover { hovered = $0 }
+            .animation(Motion.move, value: on)
+            .animation(Motion.quick, value: hovered)
         }
-        .buttonStyle(.plain)
-        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
     }
 }
 
@@ -273,16 +313,18 @@ struct FamilySwitch: ToggleStyle {
 struct SettingRow<Control: View>: View {
     let title: String
     var detail: String?
+    var dimmed = false
     @ViewBuilder let control: Control
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).text(13).capsCentred(detail == nil ? 13 : 0)
-                if let detail { Text(detail).text(12, .regular, Theme.secondary).fixedSize(horizontal: false, vertical: true) }
+        HStack(spacing: detail == nil ? 12 : 20) {
+            VStack(alignment: .leading, spacing: Space.titleToCaption) {
+                Text(title).text(13, .regular, dimmed ? Theme.disabled : Theme.primary).capsCentred(detail == nil ? 13 : 0)
+                if let detail { Text(detail).text(12, .regular, Theme.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
             }
-            Spacer(minLength: 8)
-            control
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            control.fixedSize()
         }
         .frame(minHeight: 36)
     }
@@ -343,7 +385,7 @@ struct Legend: View {
     let label: String
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
+            Circle().fill(color).frame(width: 6, height: 6).offset(y: -0.7)
             Text(label).text(12, .regular, Theme.secondary).lineLimit(1).fixedSize()
         }
     }
@@ -364,33 +406,37 @@ struct Rule: View {
     var body: some View { Rectangle().fill(Theme.line).frame(height: 1) }
 }
 
-/// A tile on the ground, its title's capitals 20 from the top.
+/// A tile on the ground. The title's capitals start 20 from the top; the controls beside it end 8 above the first box.
 struct Tile<Trailing: View, Content: View>: View {
+    /// Where the content starts: right under the controls for boxes, a little lower for text, higher for tall rows,
+    /// so that in every case 24 separate the title's letters from the first ones below.
+    enum Start: CGFloat { case boxes = 54.5, text = 57.5, rows = 46 }
+
     let title: String
+    var start: Start = .boxes
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(title).textCase(.uppercase).titleText(21).lineLimit(1).fixedSize().accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                trailing
+        VStack(alignment: .leading, spacing: 0) { content }
+            .padding(.top, start.rawValue)
+            .padding(.horizontal, Theme.tileInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .overlay(alignment: .topLeading) {
+                Text(title).textCase(.uppercase).titleText(21).lineLimit(1).fixedSize()
+                    .padding(.leading, Theme.tileInset).padding(.top, 17.9)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .frame(height: 30)
-            .padding(.top, 12.5)
-            .padding(.bottom, 12)
-            content
-        }
-        .padding(.horizontal, Theme.tileInset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .box(Theme.tileRadius, Theme.tile)
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 8) { trailing }.padding(.trailing, Theme.tileInset).padding(.top, 16.5)
+            }
+            .box(Theme.tileRadius, Theme.tile)
     }
 }
 
 extension Tile where Trailing == EmptyView {
-    init(title: String, @ViewBuilder content: () -> Content) {
-        self.init(title: title, trailing: { EmptyView() }, content: content)
+    init(title: String, start: Start = .boxes, @ViewBuilder content: () -> Content) {
+        self.init(title: title, start: start, trailing: { EmptyView() }, content: content)
     }
 }
 

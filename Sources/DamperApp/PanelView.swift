@@ -8,7 +8,7 @@ import SwiftUI
 struct PanelView: View {
     static let width: CGFloat = 400
     static let inset: CGFloat = 20
-    private static let listHeight: CGFloat = 308
+    private static let listHeight: CGFloat = 320
     /// An app this heavy is worth a look: about one performance core flat out, or a busy GPU.
     private static let heavyWatts: Double = 4
     private static let heavyMemoryGB: Double = 8
@@ -121,43 +121,44 @@ struct PanelView: View {
         return Button { onOpenWindow(.history) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    Circle().fill(model.menuBarSeverity == .calm ? Theme.tertiary : Theme.accent).frame(width: 6, height: 6)
+                    Circle().fill(model.menuBarSeverity == .calm ? Theme.tertiary : Theme.attention).frame(width: 6, height: 6).offset(y: -0.7)
                     Text(sourceText).overline()
                     Spacer()
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .lastTextBaseline, spacing: 8) {
                     Text(wattsText).titleText(56).monospacedDigit().fixedSize()
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 6) {
                         if let snap, let extra = stateText(snap) {
-                            Text(extra).text(12, .semibold, Theme.accent)
+                            Text(extra).text(12, .semibold, Theme.attention)
                         }
+                        if let timeText { Text(timeText).text(12, .regular, Theme.secondary) }
                         Text(batteryText).text(12, .regular, Theme.secondary)
                     }
                     .lineLimit(1)
                 }
                 .padding(.top, 8)
-                ShareBar(shares: [(cpu / total, Theme.ink(0.85)), (gpu / total, Theme.ink(0.5)), (base / total, Theme.ink(0.14))])
-                    .padding(.top, 4)
+                ShareBar(shares: [(cpu / total, Theme.ink(0.85)), (gpu / total, Theme.ink(0.5)), (base / total, Theme.ink(0.26))])
+                    .padding(.top, -1.2) // 10 from the number's foot
                 HStack(spacing: 8) {
                     Legend(color: Theme.ink(0.85), label: "CPU \(PowerFormat.watts(cpu))")
                     Legend(color: Theme.ink(0.5), label: "GPU \(PowerFormat.watts(gpu))")
                     Spacer(minLength: 0)
                     Legend(color: Theme.ink(0.26), label: "Screens & idle \(PowerFormat.watts(base))")
                 }
-                .padding(.top, 8)
+                .padding(.top, Space.barToCaption)
                 .help("CPU and GPU belong to the apps below. The rest is screens, memory, storage, radios, idle power and processes too short to catch.")
                 sparkline.padding(.top, 20)
                 HStack {
                     Text("Last 60 minutes").text(12, .regular, Theme.secondary)
                     Spacer()
                     if model.sparklinePeakWatts > 0 {
-                        Text("Peak \(PowerFormat.watts(model.sparklinePeakWatts))").text(12, .regular, Theme.secondary)
+                        Text("Highest \(PowerFormat.watts(model.sparklinePeakWatts))").text(12, .regular, Theme.secondary)
                     }
                 }
                 .padding(.top, 8)
             }
-            .padding(Self.inset)
+            .padding(EdgeInsets(top: 18.8, leading: Self.inset, bottom: 17.6, trailing: Self.inset)) // 20 to the letters
             .frame(width: Self.width - Self.inset * 2)
             .box(Theme.rowRadius)
             .box(Theme.rowRadius, Theme.ink.opacity(chartHovered ? 0.04 : 0))
@@ -190,7 +191,7 @@ struct PanelView: View {
                     RuleMark(y: .value("Alert", alert)).foregroundStyle(Theme.accent).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 }
             }
-            .chartXScale(domain: end.addingTimeInterval(-3600)...end)
+            .chartXScale(domain: Self.start(of: points, end: end)...end)
             .chartYScale(domain: 0...top)
             .chartXAxis(.hidden)
             .chartYAxis(.hidden)
@@ -200,6 +201,14 @@ struct PanelView: View {
             Text("The chart fills in as Damper runs.").text(12, .regular, Theme.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
+    }
+
+    /// The whole hour, unless only its first minutes are missing: then the curve starts on the column, because
+    /// a small gap reads as a misaligned drawing and not as missing time.
+    private static func start(of points: [PowerTimelinePoint], end: Date) -> Date {
+        let hour = end.addingTimeInterval(-3600)
+        guard let first = points.first?.timestamp, first.timeIntervalSince(hour) <= 360 else { return hour }
+        return first
     }
 
     private var wattsText: String {
@@ -216,11 +225,14 @@ struct PanelView: View {
 
     private var batteryText: String {
         guard let battery = model.snapshot?.battery, battery.present else { return "" }
-        var text = "\(battery.percent)%"
-        if battery.isOnBattery || battery.isCharging, let left = battery.minutesRemaining, left > 0 {
-            text += " · \(left / 60) h \(left % 60) min " + (battery.isCharging ? "to full" : "left")
-        }
-        return text
+        return "Battery \(battery.percent)%"
+    }
+
+    private var timeText: String? {
+        guard let battery = model.snapshot?.battery, battery.isOnBattery || battery.isCharging,
+              let left = battery.minutesRemaining, left > 0 else { return nil }
+        let time = left < 60 ? "\(left) min" : "\(left / 60) h \(left % 60) min"
+        return time + (battery.isCharging ? " to full" : " left")
     }
 
     private func stateText(_ snap: TelemetrySnapshot) -> String? {
@@ -267,16 +279,16 @@ struct PanelView: View {
             }
             ShareBar(shares: [
                 (Double(m.appBytes) / total, Theme.ink(0.85)), (Double(m.wiredBytes) / total, Theme.ink(0.5)),
-                (Double(m.compressedBytes) / total, Theme.ink(0.3)), (Double(m.cachedBytes) / total, Theme.ink(0.14)),
+                (Double(m.compressedBytes) / total, Theme.ink(0.3)),
             ])
-            .padding(.top, 10)
+            .padding(.top, Space.labelToBar)
             HStack(spacing: 12) {
                 Legend(color: Theme.ink(0.85), label: String(format: "Apps %.1f", m.appGB))
                 Legend(color: Theme.ink(0.5), label: String(format: "Wired %.1f", m.wiredGB))
                 Legend(color: Theme.ink(0.3), label: String(format: "Compressed %.1f", m.compressedGB))
                 Spacer(minLength: 0)
             }
-            .padding(.top, 8)
+            .padding(.top, Space.barToCaption)
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -287,7 +299,7 @@ struct PanelView: View {
         switch level {
         case .normal: Theme.secondary
         case .warning: Theme.warning
-        case .critical: Theme.accent
+        case .critical: Theme.attention
         }
     }
 
@@ -295,21 +307,25 @@ struct PanelView: View {
         let open = model.expandedGroupID == group.id
         let paused = isPaused(group)
         let value = memory ? memoryText(group) : PowerFormat.watts(group.estimatedWatts, estimated: group.wattsEstimated)
-        let heavy = memory ? Double(group.memoryBytes) / MemorySnapshot.bytesPerGiB >= Self.heavyMemoryGB : group.estimatedWatts >= Self.heavyWatts
+        // Red asks for something: power while an app is heavy, memory only while the Mac is short of it. Words say it too.
+        let short = model.snapshot.map { $0.memory.pressureLevel != .normal } ?? false
+        let heavy = memory
+            ? short && Double(group.memoryBytes) / MemorySnapshot.bytesPerGiB >= Self.heavyMemoryGB
+            : group.estimatedWatts >= Self.heavyWatts
         let other = memory ? PowerFormat.watts(group.estimatedWatts, estimated: group.wattsEstimated) : memoryText(group)
 
         return VStack(alignment: .leading, spacing: 0) {
             Button { model.toggleExpand(group: group) } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     icon(group)
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: Space.titleToCaption) {
                         HStack(spacing: 6) {
                             Text(group.displayName).text(13, open ? .semibold : .regular).lineLimit(1)
                             if group.processCount > 1 { Badge(label: "\(group.processCount)") }
                         }
                         .frame(height: 13)
                         HStack(spacing: 4) {
-                            Text(detail(group, paused: paused)).text(12, .regular, Theme.secondary).lineLimit(1)
+                            Text(detail(group, paused: paused, heavy: heavy)).text(12, .regular, Theme.secondary).lineLimit(1)
                             if group.sleepAssertionCount > 0 {
                                 Image(systemName: "moon.fill").font(.system(size: 9)).foregroundStyle(Theme.secondary)
                                     .help("Keeps the Mac awake")
@@ -317,18 +333,20 @@ struct PanelView: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Text(value).text(13, .semibold, heavy ? Theme.accent : Theme.primary)
+                    VStack(alignment: .trailing, spacing: Space.titleToCaption) {
+                        Text(value).text(13, .semibold, heavy ? Theme.attention : Theme.primary)
                         Text(other).text(12, .regular, Theme.secondary)
                     }
                     .fixedSize()
+                    .padding(.trailing, 4)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.secondary)
                         .rotationEffect(.degrees(open ? 180 : 0))
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 44)
+                // By their ink: icons keep 2 clear inside their box, the chevron 1.
+                .padding(.leading, 10).padding(.trailing, 10.9)
+                .frame(height: 48)
             }
             .buttonStyle(RowStyle(chosen: open))
             .help(group.wattsEstimated && !memory ? "≈ is an estimate: macOS does not report the energy of its own processes." : "")
@@ -338,8 +356,9 @@ struct PanelView: View {
         .animation(Motion.move, value: open)
     }
 
-    private func detail(_ group: AppEnergyGroup, paused: Bool) -> String {
+    private func detail(_ group: AppEnergyGroup, paused: Bool, heavy: Bool) -> String {
         var parts = [paused ? "Paused" : String(format: "%.0f%% CPU", group.cpuPercent)]
+        if heavy { parts.insert("High use", at: 0) }
         if group.gpuPercent >= 1 { parts.append(String(format: "%.0f%% GPU", group.gpuPercent)) }
         if group.isSystem { parts.append("macOS") }
         return parts.joined(separator: " · ")
@@ -452,6 +471,7 @@ struct PanelView: View {
                 Image(systemName: armed ? "checkmark" : "xmark")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(armed ? Theme.onAccent : Theme.primary)
+                    .offset(x: -0.2, y: -0.3)
                     .frame(width: 20, height: 20)
                     .box(6, armed ? Theme.accent : Theme.quietKey)
             }
@@ -469,7 +489,7 @@ struct PanelView: View {
             HStack(spacing: 8) {
                 Image(systemName: banner.isError ? "xmark" : (banner.isWarning ? "exclamationmark" : "checkmark"))
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(banner.isError ? Theme.accent : Theme.primary)
+                    .foregroundStyle(banner.isError ? Theme.attention : Theme.primary)
                 Text(banner.text).text(12).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }

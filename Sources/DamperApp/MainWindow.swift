@@ -23,6 +23,8 @@ final class WindowState {
 struct MainWindowView: View {
     static let minSize = NSSize(width: 780, height: 660)
     static let size = NSSize(width: 920, height: 720)
+    /// The right column, the same on every page so nothing jumps between them.
+    static let sideColumn: CGFloat = 330
 
     @Bindable var state: WindowState
     @Bindable var model: DamperMonitorModel
@@ -50,7 +52,6 @@ struct MainWindowView: View {
             .padding([.horizontal, .bottom], Theme.tileGap)
         }
         .ignoresSafeArea()
-        .frame(minWidth: Self.minSize.width, minHeight: Self.minSize.height)
         .focusEffectDisabled()
         .background(ControlsReader { x, y in
             if abs(state.controlsX - x) > 0.25 { state.controlsX = x }
@@ -90,23 +91,23 @@ private struct HistoryPage: View {
 
     var body: some View {
         VStack(spacing: Theme.tileGap) {
-            Tile(title: history.chartMode == .power ? "Power" : "Memory") {
+            Tile(title: history.chartMode == .power ? "Power" : "Memory", start: .text) {
                 Segments(items: HistoryChartMode.allCases.map { ($0, $0.rawValue) }, value: $history.chartMode, segmentWidth: 76)
-                Segments(items: FullHistoryRange.allCases.map { ($0, $0.rawValue) }, value: rangeBinding, segmentWidth: 44)
+                Segments(items: FullHistoryRange.allCases.map { ($0, $0.label) }, value: rangeBinding, segmentWidth: 44)
             } content: {
                 HStack(alignment: .top, spacing: 24) { stats }
                 chart.padding(.top, 20)
             }
-            .frame(height: 388)
+            .frame(height: 402)
 
             HStack(spacing: Theme.tileGap) {
-                Tile(title: "Apps") {
+                Tile(title: "Apps", start: .text) {
                     Segments(items: HistoryConsumerSort.allCases.map { ($0, $0.rawValue) }, value: $history.consumerSort, segmentWidth: 72)
                 } content: { apps }
                 Tile(title: "Events") {
                     Segments(items: HistoryEvents.allCases.map { ($0, $0.rawValue) }, value: $history.events, segmentWidth: 64)
                 } content: { events }
-                .frame(width: 330)
+                .frame(width: MainWindowView.sideColumn)
             }
         }
         .onChange(of: history.chartMode) { hovered = nil }
@@ -120,13 +121,13 @@ private struct HistoryPage: View {
     private var stats: some View {
         let s = history.summary
         if history.chartMode == .power {
-            stat("Average", PowerFormat.watts(s.avgWatts), "Peak \(PowerFormat.watts(s.peakWatts))")
-            stat("Whole Mac", PowerFormat.wattHours(s.totalWattHours), "Last \(history.range.rawValue)")
-            stat("Spikes", "\(s.spikeCount)", s.spikeCount == 0 ? "All calm" : "High use, 30 s or more")
+            stat("Average", PowerFormat.watts(s.avgWatts), "Highest \(PowerFormat.watts(s.peakWatts))")
+            stat("Whole Mac", PowerFormat.wattHours(s.totalWattHours), "Last \(history.range.label)")
+            stat("Spikes", "\(s.spikeCount)", s.spikeCount == 0 ? "All calm" : "Times of high use")
         } else {
             let now = history.currentMemory
             stat("Now", String(format: "%.1f GB", now.usedGB), String(format: "of %.0f GB", now.totalGB))
-            stat("Peak", String(format: "%.1f GB", max(s.peakMemoryUsedGB, now.usedGB)), "Last \(history.range.rawValue)")
+            stat("Peak", String(format: "%.1f GB", max(s.peakMemoryUsedGB, now.usedGB)), "Last \(history.range.label)")
             stat("Swap peak", String(format: "%.1f GB", max(s.peakSwapUsedGB, now.swapUsedGB)), String(format: "Now %.1f GB", now.swapUsedGB))
         }
     }
@@ -175,6 +176,8 @@ private struct HistoryPage: View {
                         Legend(color: Theme.ink(0.85), label: "Used, GB")
                         Legend(color: Theme.ink(0.4), label: "Compressed, GB")
                     }
+                    Spacer(minLength: 0)
+                    if hoveredPoint == nil { Text(pointText).text(12, .regular, Theme.secondary) }
                 }
                 .frame(height: 12)
                 if power {
@@ -182,15 +185,15 @@ private struct HistoryPage: View {
                     plot(points, height: 112, top: max(20, points.map(\.systemWatts).max() ?? 0, onBattery ? alertWatts : 0) * 1.08, unit: "W",
                          main: \.systemWatts, second: \.gpuWatts, alert: onBattery ? alertWatts : nil)
                         .padding(.top, 8)
-                    Text("Battery, %").text(12, .regular, Theme.secondary).padding(.top, 12)
+                    Text("Battery, %").text(12, .regular, Theme.secondary).padding(.top, 22.8)
                     plot(points, height: 44, top: 100, unit: "%", main: \.batteryPercent, second: nil, alert: nil, marks: [0, 100], times: true)
-                        .padding(.top, 8)
+                        .padding(.top, 7.6)
                 } else {
                     plot(points, height: 112, top: max(history.currentMemory.totalGB, 8), unit: "", main: \.memoryUsedGB, second: \.memoryCompressedGB, alert: nil)
                         .padding(.top, 8)
-                    Text("Swap, GB").text(12, .regular, Theme.secondary).padding(.top, 12)
+                    Text("Swap, GB").text(12, .regular, Theme.secondary).padding(.top, 22.8)
                     plot(points, height: 44, top: max(4, (points.map(\.swapUsedGB).max() ?? 0) * 1.2), unit: "", main: \.swapUsedGB, second: nil, alert: nil, times: true)
-                        .padding(.top, 8)
+                        .padding(.top, 7.6)
                 }
             }
         } else {
@@ -198,6 +201,12 @@ private struct HistoryPage: View {
                 .text(13, .regular, Theme.secondary)
                 .frame(maxWidth: .infinity, minHeight: 200)
         }
+    }
+
+    /// The curves are averages, so a short peak above them is not a mistake: say what one point is.
+    private var pointText: String {
+        let minutes = history.range.seconds / 60 / Double(history.range.maxTimelinePoints)
+        return minutes < 1 ? "Average of \(Int((minutes * 60).rounded())) s per point" : "Average of \(Int(minutes.rounded())) min per point"
     }
 
     private func plot(
@@ -210,7 +219,7 @@ private struct HistoryPage: View {
             curve(points, main, name: "main", strength: 0.85, filled: true)
             if let second { curve(points, second, name: "second", strength: 0.4, filled: false) }
             if let alert {
-                RuleMark(y: .value("Alert", alert)).foregroundStyle(Theme.accent).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                RuleMark(y: .value("Alert", alert)).foregroundStyle(Theme.attention).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
             if let p = hoveredPoint {
                 RuleMark(x: .value("Time", p.timestamp)).foregroundStyle(Theme.ink(0.5)).lineStyle(StrokeStyle(lineWidth: 1))
@@ -291,7 +300,7 @@ private struct HistoryPage: View {
         let energy = history.consumerSort == .energy
         let rows = energy ? history.consumers : history.memoryConsumers
         if energy, let split = PowerFormat.split(history.energySplit, rangeSeconds: history.range.seconds) {
-            Text(split).text(12, .regular, Theme.secondary).lineLimit(1).padding(.bottom, 12)
+            Text(split).text(12, .regular, Theme.secondary).lineLimit(1).padding(.bottom, Space.captionToNext)
         }
         if rows.isEmpty {
             Text(energy && !history.timeline.isEmpty
@@ -301,7 +310,8 @@ private struct HistoryPage: View {
         } else {
             let largest = max(0.0001, energy ? rows[0].estimatedWattHours : rows[0].peakMemoryMB)
             FamilyScroll {
-                LazyVStack(spacing: 16) {
+                // 24 from one app's caption to the next one's name, by the letters.
+                LazyVStack(spacing: Space.captionToNext) {
                     ForEach(rows, id: \.groupID) { row in
                         let value = energy ? row.estimatedWattHours : row.peakMemoryMB
                         VStack(alignment: .leading, spacing: 0) {
@@ -312,11 +322,11 @@ private struct HistoryPage: View {
                                 Text(energy ? PowerFormat.wattHours(row.estimatedWattHours, estimated: row.isSystem) : PowerFormat.memory(mb: row.peakMemoryMB))
                                     .text(13, .semibold)
                             }
-                            ShareBar(shares: [(max(0.01, value / largest), Theme.ink(row.isSystem ? 0.4 : 0.85))]).padding(.top, 10)
+                            ShareBar(shares: [(max(0.01, value / largest), Theme.ink(row.isSystem ? 0.4 : 0.85))]).padding(.top, Space.labelToBar)
                             Text(energy
-                                 ? "Average \(PowerFormat.watts(row.avgWatts)) · peak \(PowerFormat.watts(row.peakWatts)) · \(Int(row.peakCPUPercent.rounded()))% CPU"
+                                 ? "Average \(PowerFormat.watts(row.avgWatts)) · peak \(PowerFormat.watts(row.peakWatts)) · peak \(Int(row.peakCPUPercent.rounded()))% CPU"
                                  : "Average \(PowerFormat.memory(mb: row.avgMemoryMB)) · peak \(Int(row.peakCPUPercent.rounded()))% CPU")
-                                .text(12, .regular, Theme.secondary).lineLimit(1).padding(.top, 8)
+                                .text(12, .regular, Theme.secondary).lineLimit(1).padding(.top, Space.barToCaption)
                         }
                     }
                 }
@@ -351,15 +361,15 @@ private struct HistoryPage: View {
     private func empty(_ text: String) -> some View { Text(text).text(13, .regular, Theme.secondary) }
 
     private func event(_ title: String, _ value: String, _ detail: String, alert: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.titleToCaption) {
             HStack {
                 Text(title).text(13).lineLimit(1)
                 Spacer(minLength: 8)
-                Text(value).text(13, .semibold, alert ? Theme.accent : Theme.primary)
+                Text(value).text(13, .semibold, alert ? Theme.attention : Theme.primary)
             }
             Text(detail).text(12, .regular, Theme.secondary).lineLimit(1)
         }
-        .padding(12)
+        .padding(EdgeInsets(top: 10.7, leading: 12, bottom: 9.6, trailing: 12)) // 12 to the letters
         .box()
     }
 
@@ -386,9 +396,16 @@ private struct HistoryPage: View {
             : "\(date.formatted(.dateTime.weekday(.abbreviated))) \(date.formatted(.dateTime.day())), \(date.formatted(.dateTime.hour().minute()))"
     }
 
+    static func span(_ from: Date, _ to: Date) -> String {
+        Calendar.current.isDate(from, inSameDayAs: to)
+            ? "\(when(from)) to \(to.formatted(.dateTime.hour().minute()))"
+            : "\(when(from)) to \(when(to))"
+    }
+
     static func duration(_ seconds: Double) -> String {
         let s = max(1, Int(seconds))
         if s >= 3600 { return "\(s / 3600) h \(s % 3600 / 60) min" }
+        if s >= 600 { return "\(s / 60) min" }
         return s >= 60 ? "\(s / 60) min \(s % 60) s" : "\(s) s"
     }
 }
@@ -401,7 +418,7 @@ private struct SleepPage: View {
 
     var body: some View {
         HStack(spacing: Theme.tileGap) {
-            Tile(title: "Keeping the Mac awake") {
+            Tile(title: "Keeping the Mac awake", start: model.sleepBlockers.isEmpty ? .text : .rows) {
                 if model.sleepBlockers.isEmpty {
                     Text("Nothing. The Mac can sleep when you stop using it.").text(13, .regular, Theme.secondary)
                 } else {
@@ -416,23 +433,23 @@ private struct SleepPage: View {
                     }
                 }
             }
-            Tile(title: "While asleep") {
+            Tile(title: "While asleep", start: history.sleepEvents.isEmpty ? .text : .boxes) {
                 if history.sleepEvents.isEmpty {
                     Text("The Mac has not slept in the last 7 days.").text(13, .regular, Theme.secondary)
                 } else {
                     FamilyScroll {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(history.sleepEvents) { event in
-                                VStack(alignment: .leading, spacing: 8) {
+                                VStack(alignment: .leading, spacing: Space.titleToCaption) {
                                     HStack {
                                         Text(HistoryPage.duration(event.durationSeconds)).text(13)
                                         Spacer()
-                                        Text(event.percentDrop > 0 ? "−\(event.percentDrop)%" : "0%")
-                                            .text(13, .semibold, event.percentDrop >= 5 ? Theme.accent : Theme.primary)
+                                        Text(event.percentDrop > 0 ? "\(event.percentDrop)% of battery used" : "No battery used")
+                                            .text(13, .semibold, event.percentDrop >= 5 ? Theme.attention : Theme.primary)
                                     }
-                                    Text("\(HistoryPage.when(event.sleepAt)) to \(HistoryPage.when(event.wakeAt))").text(12, .regular, Theme.secondary).lineLimit(1)
+                                    Text(HistoryPage.span(event.sleepAt, event.wakeAt)).text(12, .regular, Theme.secondary).lineLimit(1)
                                 }
-                                .padding(12)
+                                .padding(EdgeInsets(top: 10.7, leading: 12, bottom: 9.6, trailing: 12))
                                 .box()
                             }
                         }
@@ -440,21 +457,23 @@ private struct SleepPage: View {
                     }
                 }
             }
-            .frame(width: 330)
+            .frame(width: MainWindowView.sideColumn)
         }
     }
 
     /// The page already says the Mac is kept awake; a row only adds what differs.
     private func why(_ blocker: ResolvedSleepBlocker) -> String {
         let effect = blocker.effect == "Keeps the Mac awake" ? nil : blocker.effect
-        let reason = blocker.reason.map { effect == nil ? $0.prefix(1).uppercased() + $0.dropFirst() : $0 }
+        // A reason that only repeats the name says nothing.
+        let told = blocker.reason.flatMap { $0.localizedCaseInsensitiveContains(blocker.title) ? nil : $0 }
+        let reason = told.map { effect == nil ? $0.prefix(1).uppercased() + $0.dropFirst() : $0 }
         let parts = [effect, reason].compactMap { $0 }
         return parts.isEmpty ? "Gives no reason" : parts.joined(separator: " · ")
     }
 
     private func row(_ blocker: ResolvedSleepBlocker) -> some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Space.titleToCaption) {
                 HStack(spacing: 6) {
                     Text(blocker.title).text(13).lineLimit(1).truncationMode(.middle)
                     if blocker.count > 1 { Badge(label: "\(blocker.count)") }
@@ -486,20 +505,20 @@ private struct SettingsPage: View {
     var body: some View {
         @Bindable var settings = model.settings
         HStack(alignment: .top, spacing: Theme.tileGap) {
-            Tile(title: "General") {
+            Tile(title: "General", start: .rows) {
                 FamilyScroll {
                     VStack(alignment: .leading, spacing: 0) {
                         SettingRow(title: "Open at login") {
                             Toggle("Open at login", isOn: Binding { settings.openAtLogin } set: { settings.setOpenAtLogin($0) })
                                 .toggleStyle(FamilySwitch()).labelsHidden()
                         }
-                        if let error = settings.openAtLoginError { Text(error).text(12, .regular, Theme.accent) }
-                        SettingRow(title: "Read the Mac every") {
+                        if let error = settings.openAtLoginError { Text(error).text(12, .regular, Theme.attention) }
+                        SettingRow(title: "Update every") {
                             Segments(items: [(3.0, "3 s"), (5, "5 s"), (10, "10 s")], value: changing($settings.backgroundIntervalSeconds), segmentWidth: 48)
                         }
                         Text("In the menu bar").text(13).padding(.top, 11.5)
-                        Segments(items: [(MenuBarDisplayStyle.iconWattsAndRAM, "Watts, RAM"), (.iconAndWatts, "Watts"), (.wattsOnBatteryOnly, "On battery"), (.iconOnly, "Icon")],
-                                 value: changing($settings.menuBarStyle), segmentWidth: 88)
+                        Segments(items: [(MenuBarDisplayStyle.iconWattsAndRAM, "Watts, RAM"), (.iconAndWatts, "Watts"), (.wattsOnBatteryOnly, "Battery only"), (.iconOnly, "Icon")],
+                                 value: changing($settings.menuBarStyle))
                             .padding(.top, 12)
 
                         group("Alerts")
@@ -510,22 +529,22 @@ private struct SettingsPage: View {
                             Toggle("Memory runs short", isOn: changing($settings.memoryPressureAlertsEnabled)).toggleStyle(FamilySwitch()).labelsHidden()
                         }
                         SettingRow(title: "High drain starts at") { watts($settings.batteryAlertWatts, 10...35, "High drain starts at") }
-                        SettingRow(title: "Very high from") { watts($settings.highAlertWatts, 18...55, "Very high from") }
+                        SettingRow(title: "Very high drain at") { watts($settings.highAlertWatts, 18...55, "Very high drain at") }
                         SettingRow(title: "For at least") {
                             Segments(items: [(15.0, "15 s"), (30, "30 s"), (60, "60 s")], value: changing($settings.sustainedSeconds), segmentWidth: 48)
                         }
 
-                        group("Apps that never alert")
+                        group("Apps that never alert", slack: 3)
                         neverAlert(settings)
                     }
                     .padding(.bottom, 20)
                 }
             }
             VStack(spacing: Theme.tileGap) {
-                Tile(title: "Helper") { helper }
-                Tile(title: "For agents") { agents }.frame(height: 150)
+                Tile(title: "Helper", start: .rows) { helper }
+                Tile(title: "For agents", start: .text) { agents }.frame(height: 171)
             }
-            .frame(width: 340)
+            .frame(width: MainWindowView.sideColumn)
         }
         .onAppear { model.refreshHelperStatus() }
     }
@@ -534,12 +553,13 @@ private struct SettingsPage: View {
         Binding { value.wrappedValue } set: { value.wrappedValue = $0; model.syncPolicyFromSettings() }
     }
 
-    private func group(_ title: String) -> some View {
-        VStack(alignment: .leading, spacing: 24) {
+    /// 24 above the rule and 24 under it, by what is drawn; `slack` is what the element above leaves empty.
+    private func group(_ title: String, slack: CGFloat = 0) -> some View {
+        VStack(alignment: .leading, spacing: Space.ruleToHeading) {
             Rule()
             Text(title).overline()
         }
-        .padding(.top, 24)
+        .padding(.top, 24 - slack)
         .padding(.bottom, 8)
     }
 
@@ -569,13 +589,25 @@ private struct SettingsPage: View {
                     .buttonStyle(Key(width: 28)).accessibilityLabel("Alert for \(app) again")
             }
             .frame(height: 36)
+            .padding(.top, app == settings.ignoredApps.first ? 4 : 0)
         }
         let more = ["DaVinci Resolve", "Xcode", "Final Cut Pro", "Blender"].filter { !settings.isIgnored($0) }
         if !more.isEmpty {
-            HStack(spacing: 8) {
-                ForEach(more.prefix(3), id: \.self) { app in Button(app) { add(app) }.buttonStyle(Key()) }
+            // As many as fit: a row that is too wide would push the whole page out of the window.
+            ViewThatFits(in: .horizontal) {
+                suggestions(more.prefix(3))
+                suggestions(more.prefix(2))
+                suggestions(more.prefix(1))
             }
-            .padding(.top, 8)
+            .padding(.top, settings.ignoredApps.isEmpty ? 8 : 4)
+        }
+    }
+
+    private func suggestions(_ apps: ArraySlice<String>) -> some View {
+        HStack(spacing: 8) {
+            ForEach(apps, id: \.self) { app in
+                Button("+ \(app)") { add(app) }.buttonStyle(Key()).accessibilityLabel("Never alert for \(app)")
+            }
         }
     }
 
@@ -587,11 +619,13 @@ private struct SettingsPage: View {
 
     private var helper: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingRow(title: "Use the helper") {
+            SettingRow(title: "Use the helper", dimmed: model.helperStatus == .notFound) {
                 Toggle("Use the helper", isOn: Binding { model.helperStatus == .enabled || model.helperStatus == .requiresApproval } set: { model.setHelperEnabled($0) })
                     .toggleStyle(FamilySwitch()).labelsHidden()
                     .disabled(model.helperStatus == .notFound)
-                    .opacity(model.helperStatus == .notFound ? 0.38 : 1)
+            }
+            if model.helperStatus == .notFound {
+                Text("This copy of Damper came without it.").text(12).padding(.top, 4).padding(.bottom, 8)
             }
             Text("Optional. It runs with administrator rights, reads macOS's own processes in full and can restart the two services below. Damper works without it.")
                 .text(12, .regular, Theme.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
@@ -599,12 +633,12 @@ private struct SettingsPage: View {
                 Text("Waiting for your approval in System Settings, Login Items.").text(12, .semibold).padding(.top, 12)
                 Button("Open Login Items") { model.openLoginItemsSettings() }.buttonStyle(Key(kind: .ink)).padding(.top, 12)
             }
-            if let error = model.helperError { Text(error).text(12, .regular, Theme.accent).padding(.top, 12) }
+            if let error = model.helperError { Text(error).text(12, .regular, Theme.attention).padding(.top, 12) }
 
-            group("Restart")
+            group("Restart", slack: 2.4)
             ForEach(DamperHelperConstants.allowedServices) { service in
                 SettingRow(title: service.id == "coreaudiod" ? "Sound" : "Bluetooth",
-                           detail: service.id == "coreaudiod" ? "If audio keeps the Mac awake or busy" : "If a device keeps waking the Mac") {
+                           detail: service.id == "coreaudiod" ? "If audio keeps the Mac awake" : "If a device wakes the Mac") {
                     ConfirmKey(model: model, title: model.restartingServiceID == service.id ? "Restarting" : "Restart", id: "restart:\(service.id)") {
                         model.restartSafeService(id: service.id)
                     }
@@ -619,10 +653,10 @@ private struct SettingsPage: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Claude and other agents can read Damper through this command.").text(12, .regular, Theme.secondary)
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Text(Self.command).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.primary)
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                    .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).frame(height: 30).box(8, Theme.well)
+            HStack(alignment: .top, spacing: 8) {
+                Text(Self.command).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.primary)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).box(8, Theme.well)
                 Button(copied ? "Copied" : "Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(Self.command, forType: .string)

@@ -1,17 +1,20 @@
 # Damper
 
-Native macOS Liquid Glass menu bar monitor for Apple Silicon that catches and stops battery- and memory-draining processes.
+Native macOS menu bar monitor for Apple Silicon that catches and stops battery- and memory-draining processes.
 
 Damper correlates live battery discharge wattage, AppleSMC total system power, IOReport GPU power, kernel RAM/Swap/Memory Pressure, parent-app energy & memory rollups, idle/interrupt wakeups, per-PID GPU %, and `IOPM` sleep-blocking assertions — backed by rolling 7-day SQLite history, an optional opt-in `SMAppService.daemon` helper, and a local CLI + stdio MCP server (`damper mcp`).
 
 <p align="center">
-  <img src="docs/screenshots/popover-now.png" alt="Damper Popover — Power & Live Apps" width="320" />
-  <img src="docs/screenshots/popover-memory.png" alt="Damper Popover — Memory & Swap" width="320" />
+  <img src="docs/screenshots/panel-now.png" alt="The menu bar panel: the Mac's draw and the apps behind it" width="320" />
+  <img src="docs/screenshots/panel-memory.png" alt="The panel's Memory tab" width="320" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/window-history.png" alt="The window: seven days of power and memory" width="640" />
 </p>
 
 ## Download
 
-Grab the latest Apple-notarized release for **Apple Silicon Macs (M1/M2/M3/M4+, macOS 15.0+, Liquid Glass on macOS 26/27)** from [GitHub Releases](https://github.com/christian-ofigueiredo/damper/releases/latest):
+Grab the latest Apple-notarized release for **Apple Silicon Macs (M1 and later, macOS 15.0+)** from [GitHub Releases](https://github.com/christian-ofigueiredo/damper/releases/latest):
 
 1. Download **`Damper-0.5.4-arm64.dmg`** (or **`Damper-0.5.4-arm64.zip`**).
 2. Drag **Damper.app** into **Applications** and open it.
@@ -35,11 +38,11 @@ Activity Monitor misses common battery and RAM culprits:
 
 - **100% Rootless Hybrid by default (zero passwords):** native `AppleSmartBattery`, `AppleSMC` (`PSTR`/`PDTR`), `IOReport` GPU power, `host_statistics64` + `vm.swapusage` + `kern.memorystatus_vm_pressure_level`, `IOAccelerator` per-PID GPU %, `IOPM` assertions, and `libproc` `proc_pid_rusage` with adaptive `/bin/ps` fallback for non-user UIDs.
 - **Measured watts per app:** CPU energy from the kernel's own per-process counter (`rusage_info_v6.ri_energy_nj`) plus each app's share of the GPU's power by GPU time. Screens, idle power and everything else that belongs to no app get their own line instead of being blamed on whoever is running. System processes, whose energy macOS does not report without root, are estimated from CPU time and marked `≈`. Expanding an app lists its busiest processes, with script and project folder names.
-- **Native macOS 27 Liquid Glass menu bar panel:** pre-warmed `NSGlassEffectView` panel with **Now** · **Memory** · **History** · **Sleep** tabs, 60-minute Swift Charts sparkline, stacked Activity Monitor-accurate RAM composition bar (`App` · `Wired` · `Compressed` · `Cached` · `Swap` · `Pressure`), and optional **Icon + Watts + RAM** menu bar readout.
-- **On-demand 7-day Power, Memory & Battery History window (`⌘1`):** scrubbable dual-band **Power & Battery** and **Memory & Swap** charts, **Energy / Memory** consumer rankings, and **Spikes / Sleep Drain / Actions** logs. Releases its memory when closed.
-- **Optional Deep System Helper (`SMAppService.daemon`):** strictly opt-in under **Settings → Helper & CLI**.
+- **Menu bar panel:** the Mac's draw right now, where it goes (CPU, GPU, screens and idle), the last hour, and the apps behind it by watts or by memory.
+- **One window** with 7 days of power and memory history, energy by app, spikes, what keeps the Mac awake and what sleep cost, and the settings. It takes no memory while closed.
+- **Optional Deep System Helper (`SMAppService.daemon`):** strictly opt-in under **Settings**.
   <p align="center">
-    <img src="docs/screenshots/settings-helper.png" alt="Damper Settings — Optional SMAppService Helper & CLI" width="440" />
+    <img src="docs/screenshots/window-settings.png" alt="Settings" width="640" />
   </p>
   - **Strict XPC security:** every incoming connection enforces `NSXPCConnection.setCodeSigningRequirement` pinning both Bundle Identifier (`com.christianfigueiredo.damper` / `com.christianfigueiredo.damper.cli`) and Team ID.
   - **Least-privilege surface:** read-only `proc_pid_rusage` across system UIDs (native wakeups/s on `WindowServer`, `coreaudiod`, `mds_stores` without spawning `/bin/ps`) + a hardcoded 2-service restart allowlist (`coreaudiod`, `bluetoothd`). Never accepts arbitrary targets or kills critical macOS processes.
@@ -97,6 +100,10 @@ swift test
 ```
 
 > Contributors building the optional `SMAppService` helper with their own Apple Team ID can override `defaultTeamID` in `Sources/DamperCore/HelperProtocol.swift` (or `DEVELOPMENT_TEAM` in `project.yml`).
+
+### Title font
+
+Titles use Brakwell Smooth when it is installed on the Mac. It is a licensed font and is not part of this repository or of the releases; without it, titles use the system font in bold.
 
 ## License
 

@@ -10,6 +10,8 @@ enum FullHistoryRange: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    var label: String { rawValue.replacingOccurrences(of: "h", with: " h").replacingOccurrences(of: "d", with: " d") }
+
     var seconds: TimeInterval {
         switch self {
         case .oneHour: return 3600
@@ -107,8 +109,8 @@ final class HistoryWindowModel {
         )
         let sampleApps = [
             HistoricalAppConsumer(
-                groupID: "bundle:/Applications/Claude.app", displayName: "Claude",
-                bundleID: "com.anthropic.claudefordesktop", isSystem: false,
+                groupID: "bundle:/System/Applications/Photos.app", displayName: "Photos",
+                bundleID: "com.apple.Photos", isSystem: false,
                 sampleCount: 540, activeSeconds: 7200, estimatedWattHours: 12.40,
                 avgWatts: 6.2, peakWatts: 18.4, avgCPUPercent: 28.0, peakCPUPercent: 78.0,
                 avgGPUPercent: 0.4, peakGPUPercent: 1.8, avgMemoryMB: 4120, peakMemoryMB: 5280,
@@ -129,7 +131,7 @@ final class HistoryWindowModel {
             RecordedSpike(
                 id: 1, startedAt: now.addingTimeInterval(-5400), endedAt: now.addingTimeInterval(-3600),
                 peakWatts: 31.2, avgWatts: 25.4, peakScore: 86.0,
-                culpritName: "LogiPluginService", culpritGroupID: "proc:501:LogiPluginService",
+                culpritName: "Photos", culpritGroupID: "proc:501:Photos",
                 reason: "Runaway CPU loop (72% CPU)", isResolved: true
             ),
         ]

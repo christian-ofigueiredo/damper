@@ -440,7 +440,7 @@ final class TelemetryWorker: @unchecked Sendable {
     }
 
     private static func reasonText(_ a: PowerAssertionInfo) -> String? {
-        if a.holderName == "coreaudiod" { return "audio is open" }
+        if a.holderName == "coreaudiod" { return "has audio open" }
         if a.holderName == "caffeinate" { return nil }
         // runningboardd writes "app<bundle.id>:Reason".
         let name = a.assertionName.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? a.assertionName
@@ -948,15 +948,15 @@ final class DamperMonitorModel {
         )
 
         let claudeChild1 = ProcessMetrics(
-            pid: 96215, ppid: 1, uid: getuid(), name: "Claude",
-            executablePath: "/Applications/Claude.app/Contents/MacOS/Claude",
+            pid: 96215, ppid: 1, uid: getuid(), name: "Photos",
+            executablePath: "/System/Applications/Photos.app/Contents/MacOS/Photos",
             cpuPercent: 18.4, gpuPercent: 0.2, idleWakeupsPerSec: 14, interruptWakeupsPerSec: 410,
             diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 1_820_000_000,
             fromSystemFallback: false
         )
         let claudeChild2 = ProcessMetrics(
-            pid: 96950, ppid: 96215, uid: getuid(), name: "claude",
-            executablePath: "/Applications/Claude.app/Contents/Helpers/claude",
+            pid: 96950, ppid: 96215, uid: getuid(), name: "Photos Import",
+            executablePath: "/System/Applications/Photos.app/Contents/Helpers/Photos Import",
             cpuPercent: 22.8, gpuPercent: 0.0, idleWakeupsPerSec: 8, interruptWakeupsPerSec: 440,
             diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 2_640_000_000,
             fromSystemFallback: false
@@ -969,15 +969,15 @@ final class DamperMonitorModel {
             fromSystemFallback: true
         )
         let agProc = ProcessMetrics(
-            pid: 77920, ppid: 1, uid: getuid(), name: "Antigravity Helper",
-            executablePath: "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+            pid: 77920, ppid: 1, uid: getuid(), name: "Music",
+            executablePath: "/System/Applications/Music.app/Contents/MacOS/Music",
             cpuPercent: 19.6, gpuPercent: 4.1, idleWakeupsPerSec: 5, interruptWakeupsPerSec: 460,
             diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 1_450_000_000,
             fromSystemFallback: false
         )
         let waProc = ProcessMetrics(
-            pid: 6692, ppid: 1, uid: getuid(), name: "WhatsApp",
-            executablePath: "/Applications/WhatsApp.app/Contents/MacOS/WhatsApp",
+            pid: 6692, ppid: 1, uid: getuid(), name: "Mail",
+            executablePath: "/System/Applications/Mail.app/Contents/MacOS/Mail",
             cpuPercent: 11.8, gpuPercent: 0.0, idleWakeupsPerSec: 4, interruptWakeupsPerSec: 320,
             diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 395_000_000,
             fromSystemFallback: false
@@ -991,8 +991,8 @@ final class DamperMonitorModel {
         )
         let extraProcs: [ProcessMetrics] = [
             ProcessMetrics(
-                pid: 1583, ppid: 1, uid: getuid(), name: "Blip",
-                executablePath: "/Applications/Blip.app/Contents/MacOS/Blip",
+                pid: 1583, ppid: 1, uid: getuid(), name: "Maps",
+                executablePath: "/System/Applications/Maps.app/Contents/MacOS/Maps",
                 cpuPercent: 1.2, gpuPercent: 0.0, idleWakeupsPerSec: 2, interruptWakeupsPerSec: 40,
                 diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 3_950_000_000,
                 fromSystemFallback: false
@@ -1019,8 +1019,8 @@ final class DamperMonitorModel {
                 fromSystemFallback: false
             ),
             ProcessMetrics(
-                pid: 41002, ppid: 1, uid: getuid(), name: "Spotify",
-                executablePath: "/Applications/Spotify.app/Contents/MacOS/Spotify",
+                pid: 41002, ppid: 1, uid: getuid(), name: "Podcasts",
+                executablePath: "/System/Applications/Podcasts.app/Contents/MacOS/Podcasts",
                 cpuPercent: 3.1, gpuPercent: 0.0, idleWakeupsPerSec: 4, interruptWakeupsPerSec: 65,
                 diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 690_000_000,
                 fromSystemFallback: false
@@ -1051,7 +1051,7 @@ final class DamperMonitorModel {
             PowerAssertionInfo(
                 holderPID: 498, holderName: "runningboardd", attributedPID: 1583,
                 assertionType: "PreventUserIdleSystemSleep",
-                assertionName: "app<application.net.blip.macos>:File Coordination Claim",
+                assertionName: "app<application.com.apple.Maps>:File Coordination Claim",
                 blocksSleep: true
             ),
         ]
@@ -1110,16 +1110,16 @@ final class DamperMonitorModel {
                 startedAt: now.addingTimeInterval(-1420),
                 endedAt: now.addingTimeInterval(-1180),
                 peakWatts: 31.2, avgWatts: 25.4, peakScore: 84.0,
-                culpritName: "Claude", culpritGroupID: "bundle:/Applications/Claude.app",
-                reason: "High draw (31.2 W), led by Claude",
+                culpritName: "Photos", culpritGroupID: "bundle:/System/Applications/Photos.app",
+                reason: "High draw (31.2 W), led by Photos",
                 isResolved: true
             ),
         ]
 
         self.historicalConsumers = [
             HistoricalAppConsumer(
-                groupID: "bundle:/Applications/Claude.app", displayName: "Claude",
-                bundleID: "com.anthropic.claudefordesktop", isSystem: false,
+                groupID: "bundle:/System/Applications/Photos.app", displayName: "Photos",
+                bundleID: "com.apple.Photos", isSystem: false,
                 sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 1.42,
                 avgWatts: 1.42, peakWatts: 6.8, avgCPUPercent: 38.2, peakCPUPercent: 64.0,
                 avgGPUPercent: 0.3, peakGPUPercent: 1.2, maxSleepAssertions: 11, lastSeen: now
@@ -1132,7 +1132,7 @@ final class DamperMonitorModel {
                 avgGPUPercent: 14.0, peakGPUPercent: 38.0, maxSleepAssertions: 0, lastSeen: now
             ),
             HistoricalAppConsumer(
-                groupID: "bundle:/Applications/Antigravity.app", displayName: "Antigravity",
+                groupID: "bundle:/System/Applications/Music.app", displayName: "Music",
                 bundleID: nil, isSystem: false,
                 sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 0.52,
                 avgWatts: 0.52, peakWatts: 1.8, avgCPUPercent: 18.5, peakCPUPercent: 34.0,
@@ -1149,13 +1149,13 @@ final class DamperMonitorModel {
         self.isOnBattery = true
         self.batteryPercent = 42
 
-        if expandedFirstApp, let claude = groups.first(where: { $0.displayName == "Claude" }) {
-            self.expandedGroupID = claude.id
+        if expandedFirstApp, let first = groups.first(where: { $0.displayName == "Photos" }) {
+            self.expandedGroupID = first.id
             self.expandedInspection = ProcessInspection(
-                pid: 96950, ppid: 96215, uid: getuid(), name: "Claude",
-                executablePath: "/Applications/Claude.app/Contents/MacOS/Claude",
-                bundlePath: "/Applications/Claude.app",
-                bundleIdentifier: "com.anthropic.claudefordesktop",
+                pid: 96950, ppid: 96215, uid: getuid(), name: "Photos",
+                executablePath: "/System/Applications/Photos.app/Contents/MacOS/Photos",
+                bundlePath: "/System/Applications/Photos.app",
+                bundleIdentifier: "com.apple.Photos",
                 isGUIApp: true, isOwnedByCurrentUser: true, isProtected: false,
                 isStopped: false, memoryMB: 4460, ancestors: [ProcessAncestor(pid: 1, name: "launchd")],
                 childPIDs: [96950], assertions: [assertions[0]], launchd: nil, diagnosticHint: nil
