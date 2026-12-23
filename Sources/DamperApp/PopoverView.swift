@@ -22,6 +22,28 @@ final class AppIconCache {
     }
 }
 
+/// Dims while pressed, for controls that draw no surface of their own.
+private struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
+/// The small rounded buttons: lighter under the pointer, darker while pressed.
+private struct PillStyle: ButtonStyle {
+    let fill: Color
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .background(fill, in: shape)
+            .overlay(shape.fill(.primary.opacity(configuration.isPressed ? 0.12 : (hovered ? 0.06 : 0))).allowsHitTesting(false))
+            .contentShape(shape)
+            .onHover { hovered = $0 }
+    }
+}
+
 private struct HeaderCircleButton: View {
     let systemImage: String
     let iconSize: CGFloat
@@ -41,6 +63,7 @@ private struct HeaderCircleButton: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(helpText)
+        .accessibilityLabel(helpText)
     }
 }
 
@@ -163,7 +186,7 @@ struct PopoverView: View {
                     .foregroundStyle(Color.orange)
                 }
                 .buttonStyle(.plain)
-                .help("Resume all processes paused by Damper")
+                .help("Resume \(Set(model.pausedEntries.map(\.displayName)).sorted().joined(separator: ", "))")
             }
 
             HStack(spacing: 6) {
@@ -280,7 +303,9 @@ struct PopoverView: View {
     // MARK: - Sparkline Card (Clickable to open 7-day History)
 
     private var sparklineCard: some View {
-        let peakWatts = model.sparklinePoints.map(\.systemWatts).max() ?? 0
+        let peakWatts = max(model.sparklinePeakWatts, model.sparklinePoints.map(\.systemWatts).max() ?? 0)
+        let onBattery = model.sparklinePoints.contains(where: \.onBattery)
+        let now = model.sparklinePoints.last?.timestamp ?? Date()
         return Button(action: onOpenHistory) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -303,15 +328,19 @@ struct PopoverView: View {
                 }
 
                 if model.sparklinePoints.count >= 2 {
-                    let yMax = max(model.settings.batteryAlertWatts + 6, max(20.0, peakWatts) * 1.15)
+                    let highest = model.sparklinePoints.map(\.systemWatts).max() ?? 0
+                    let yMax = max(onBattery ? model.settings.batteryAlertWatts + 6 : 0, max(20.0, highest) * 1.15)
                     Chart {
-                        RuleMark(y: .value("Alert", model.settings.batteryAlertWatts))
-                            .foregroundStyle(Color.orange.opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        // The alert level only means something on battery.
+                        if onBattery {
+                            RuleMark(y: .value("Alert", model.settings.batteryAlertWatts))
+                                .foregroundStyle(Color.orange.opacity(0.45))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        }
 
-                        ForEach(Array(model.sparklinePoints.enumerated()), id: \.offset) { idx, pt in
+                        ForEach(Array(model.sparklinePoints.enumerated()), id: \.offset) { _, pt in
                             AreaMark(
-                                x: .value("Time", idx),
+                                x: .value("Time", pt.timestamp),
                                 y: .value("Watts", pt.systemWatts)
                             )
                             .interpolationMethod(.monotone)
@@ -324,7 +353,7 @@ struct PopoverView: View {
                             )
 
                             LineMark(
-                                x: .value("Time", idx),
+                                x: .value("Time", pt.timestamp),
                                 y: .value("Watts", pt.systemWatts)
                             )
                             .interpolationMethod(.monotone)
@@ -332,6 +361,7 @@ struct PopoverView: View {
                             .foregroundStyle(chartTint)
                         }
                     }
+                    .chartXScale(domain: now.addingTimeInterval(-3600)...now)
                     .chartXAxis(.hidden)
                     .chartYAxis {
                         AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
@@ -340,7 +370,7 @@ struct PopoverView: View {
                                     Text("\(Int(w.rounded()))W")
                                         .font(.system(size: 9.5))
                                         .monospacedDigit()
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(Color.secondary)
                                 }
                             }
                         }
@@ -355,7 +385,7 @@ struct PopoverView: View {
                             .foregroundStyle(.tertiary)
                         Text("Recording samples — sparkline builds as Damper runs.")
                             .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64, alignment: .leading)
                 }
@@ -402,7 +432,7 @@ struct PopoverView: View {
     }
 
     private var sleepTabLabel: String {
-        model.sleepBlockers.isEmpty ? "Sleep" : "Sleep (\(model.sleepBlockers.count))"
+        model.sleepBlockers.isEmpty ? "Sleep" : "Sleep (\(model.sleepBlockers.reduce(0) { $0 + $1.count }))"
     }
 
     // MARK: - Tab 1: Now (Live Top Apps)
@@ -481,9 +511,20 @@ struct PopoverView: View {
         .help("CPU and GPU watts belong to the apps below. The rest is screens, memory, storage, radios and idle power, plus processes too short to catch.")
     }
 
+    private func isPaused(_ group: AppEnergyGroup) -> Bool {
+        guard !model.pausedEntries.isEmpty else { return false }
+        let paused = Set(model.pausedEntries.map(\.pid))
+        return group.children.contains { paused.contains($0.pid) }
+    }
+
+    /// Damper is quit from its own footer; its buttons here would only be refused.
+    private func isDamper(_ group: AppEnergyGroup) -> Bool {
+        group.bundlePath?.hasSuffix("/Damper.app") == true
+    }
+
     private func appRow(_ group: AppEnergyGroup) -> some View {
         let isExpanded = model.expandedGroupID == group.id
-        let isPaused = model.pausedEntries.contains { $0.pid == group.primaryPID }
+        let isPaused = isPaused(group)
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -535,7 +576,7 @@ struct PopoverView: View {
                             } else if group.isProtected {
                                 Text("·")
                                 Text("System")
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .font(.system(size: 10.5))
@@ -552,7 +593,7 @@ struct PopoverView: View {
                             .foregroundStyle(group.estimatedWatts >= Self.heavyAppWatts ? .orange : .primary)
                             .help(group.wattsEstimated ? "Estimated from CPU time: macOS does not report the energy of system processes." : "CPU energy measured by macOS, plus this app's share of the GPU.")
 
-                        Text(formatMemory(group.memoryBytes))
+                        Text(memoryText(group))
                             .font(.system(size: 10.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -639,30 +680,23 @@ struct PopoverView: View {
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
 
-            if !group.isProtected && !group.isSystem {
+            if !group.isProtected && !group.isSystem && !isDamper(group) {
                 HStack(spacing: 6) {
                     if isPaused {
-                        actionPill("Resume", icon: "play.fill", tint: .orange) {
-                            model.resumeProcess(pid: group.primaryPID)
-                        }
-                    } else {
-                        actionPill("Pause", icon: "pause.fill", tint: .secondary) {
-                            model.pauseProcess(pid: group.primaryPID)
-                        }
+                        actionPill("Resume", icon: "play.fill", tint: .orange) { model.resume(group) }
+                    } else if group.canPause {
+                        actionPill("Pause", icon: "pause.fill", tint: .secondary) { model.pause(group) }
+                            .help(group.processCount > 1 ? "Stops all \(group.processCount) processes until you resume them" : "Stops it until you resume it")
                     }
 
-                    actionPill("Quit", icon: "xmark.circle", tint: .secondary) {
-                        model.quitProcess(pid: group.primaryPID)
-                    }
-
-                    let confirmingForce = model.pendingForceKillPID == group.primaryPID
-                    actionPill(
-                        confirmingForce ? "Confirm Force" : "Force",
-                        icon: "bolt.slash.fill",
-                        tint: confirmingForce ? .red : .secondary,
-                        prominent: confirmingForce
-                    ) {
-                        model.requestForceKill(pid: group.primaryPID)
+                    if group.hasMainProcess {
+                        confirmPill("Quit", confirm: "Confirm Quit", icon: "xmark.circle", key: "quit:\(group.id)") {
+                            model.quit(group)
+                        }
+                        confirmPill("Force Quit", confirm: "Confirm Force", icon: "bolt.slash.fill", key: "force:\(group.id)") {
+                            model.forceQuit(group)
+                        }
+                        .help("Ends it at once. Unsaved work is lost.")
                     }
 
                     Spacer(minLength: 0)
@@ -675,9 +709,9 @@ struct PopoverView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(ignored ? .orange : .secondary)
                             .frame(width: 28, height: 28)
-                            .background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PillStyle(fill: .primary.opacity(0.075)))
+                    .accessibilityLabel(ignored ? "Unmute alerts for \(group.displayName)" : "Mute alerts for \(group.displayName)")
                     .help(ignored ? "Alerts muted for \(group.displayName) — click to unmute" : "Mute runaway alerts for \(group.displayName)")
                 }
             } else if let safeSvc = DamperHelperConstants.service(forProcessName: group.displayName) {
@@ -749,10 +783,14 @@ struct PopoverView: View {
                     Text(childValue([process], byMemory: byMemory))
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 52, alignment: .trailing)
+                    if !group.isSystem && !isDamper(group) {
+                        childQuitButton(process, title: label.title, isMain: process.pid == group.primaryPID && group.hasMainProcess)
+                    }
                 }
                 .monospacedDigit()
                 .lineLimit(1)
-                .help("PID \(process.pid)")
+                // Verbatim: a localized string would write the PID as "85.763".
+                .help(Text(verbatim: "PID \(process.pid)"))
             }
 
             if !rest.isEmpty {
@@ -765,6 +803,40 @@ struct PopoverView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// Quits only this process, so one stuck helper does not cost the whole app.
+    @ViewBuilder
+    private func childQuitButton(_ process: ProcessMetrics, title: String, isMain: Bool) -> some View {
+        let key = "child:\(process.pid)"
+        let armed = model.pendingConfirmation == key
+        if isMain || AppGrouper.isProtectedProcess(name: process.name, pid: process.pid) {
+            Color.clear.frame(width: 18, height: 14)
+        } else {
+            Button {
+                model.confirm(key) {
+                    model.quit([ProcessTarget(pid: process.pid, startAbstime: process.startAbstime)], name: title)
+                }
+            } label: {
+                Image(systemName: armed ? "checkmark.circle.fill" : "xmark.circle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(armed ? .red : .secondary)
+                    .frame(width: 18, height: 14)
+                    .contentShape(Rectangle().inset(by: -4))
+            }
+            .buttonStyle(PressableStyle())
+            .help(Text(verbatim: armed ? "Click again to quit \(title) (PID \(process.pid))" : "Quit only this process"))
+            .accessibilityLabel(armed ? "Confirm quitting \(title)" : "Quit \(title)")
+        }
+    }
+
+    private func confirmPill(
+        _ title: String, confirm: String, icon: String, key: String, action: @escaping () -> Void
+    ) -> some View {
+        let armed = model.pendingConfirmation == key
+        return actionPill(armed ? confirm : title, icon: icon, tint: armed ? .red : .secondary, prominent: armed) {
+            model.confirm(key, then: action)
         }
     }
 
@@ -783,7 +855,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
                 .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
@@ -799,7 +871,7 @@ struct PopoverView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4.5) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
                 Text(title)
@@ -807,13 +879,11 @@ struct PopoverView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
-            .background(
-                prominent ? tint.opacity(0.22) : Color.primary.opacity(0.075),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(prominent ? tint : (tint == .orange ? .orange : .primary))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PillStyle(fill: prominent ? tint.opacity(0.22) : Color.primary.opacity(0.075)))
     }
 
     // MARK: - Tab 2: Memory (RAM Breakdown + Top RAM Consumers)
@@ -952,7 +1022,7 @@ struct PopoverView: View {
 
     private func memoryAppRow(_ group: AppEnergyGroup, totalRAMBytes: UInt64) -> some View {
         let isExpanded = model.expandedGroupID == group.id
-        let isPaused = model.pausedEntries.contains { $0.pid == group.primaryPID }
+        let isPaused = isPaused(group)
         let memGB = Double(group.memoryBytes) / MemorySnapshot.bytesPerGiB
         let pctOfTotal = totalRAMBytes > 0 ? (Double(group.memoryBytes) / Double(totalRAMBytes)) * 100.0 : 0.0
 
@@ -994,7 +1064,7 @@ struct PopoverView: View {
                                 Text("Paused").foregroundStyle(.orange)
                             } else if group.isProtected {
                                 Text("·")
-                                Text("System").foregroundStyle(.tertiary)
+                                Text("System").foregroundStyle(.secondary)
                             }
                         }
                         .font(.system(size: 10.5))
@@ -1005,7 +1075,7 @@ struct PopoverView: View {
                     Spacer(minLength: 4)
 
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(formatMemory(group.memoryBytes))
+                        Text(memoryText(group))
                             .font(.system(size: 12.5, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(memGB >= 8.0 ? .orange : .primary)
@@ -1036,9 +1106,11 @@ struct PopoverView: View {
     // MARK: - Tab 3: History & Spikes
 
     private var historyTabContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // The window has the full list; here the first four leave room to see the spikes.
+        let consumers = model.historicalConsumers.prefix(4)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Cumulative Drain")
+                Text("Energy by app")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -1069,11 +1141,47 @@ struct PopoverView: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 8) {
+                    if model.historicalConsumers.isEmpty {
+                        Text("Nothing measured in the last \(model.historyRange.rawValue) yet. Keep Damper in the menu bar and this list fills in.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 20)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(consumers.enumerated()), id: \.element.groupID) { idx, row in
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(AppGrouper.friendlyDisplayName(for: row.displayName))
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .lineLimit(1)
+                                        Text("Avg \(PowerFormat.watts(row.avgWatts)) · Peak \(PowerFormat.watts(row.peakWatts)) · Peak \(Int(row.peakCPUPercent.rounded()))% CPU")
+                                            .font(.system(size: 10.5))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(PowerFormat.wattHours(row.estimatedWattHours, estimated: row.isSystem))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7.5)
+
+                                if idx < consumers.count - 1 {
+                                    Divider().padding(.horizontal, 12).opacity(0.5)
+                                }
+                            }
+                        }
+                    }
+
                     if !model.recentSpikes.isEmpty {
+                        Divider().padding(.horizontal, 12).opacity(0.5)
+
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("DETECTED SPIKES")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.orange)
+                            Text("Spikes")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 12)
 
                             ForEach(model.recentSpikes.prefix(3), id: \.id) { spike in
@@ -1096,42 +1204,6 @@ struct PopoverView: View {
                                 .padding(.vertical, 7)
                                 .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .padding(.horizontal, 8)
-                            }
-                        }
-
-                        Divider().padding(.horizontal, 12).opacity(0.5)
-                    }
-
-                    if model.historicalConsumers.isEmpty {
-                        Text("No history yet for the last \(model.historyRange.rawValue). Leave Damper running in the menu bar to track cumulative energy.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 20)
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(model.historicalConsumers.prefix(12).enumerated()), id: \.element.groupID) { idx, row in
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(AppGrouper.friendlyDisplayName(for: row.displayName))
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .lineLimit(1)
-                                        Text("Avg \(PowerFormat.watts(row.avgWatts)) · Peak \(PowerFormat.watts(row.peakWatts)) · Peak \(Int(row.peakCPUPercent.rounded()))% CPU")
-                                            .font(.system(size: 10.5))
-                                            .monospacedDigit()
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(PowerFormat.wattHours(row.estimatedWattHours, estimated: row.isSystem))
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7.5)
-
-                                if idx < min(11, model.historicalConsumers.count - 1) {
-                                    Divider().padding(.horizontal, 12).opacity(0.5)
-                                }
                             }
                         }
                     }
@@ -1194,9 +1266,10 @@ struct PopoverView: View {
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 5) {
-                                        Text(blocker.attributedName ?? blocker.holderName)
+                                        Text(blocker.title)
                                             .font(.system(size: 12.5, weight: .medium))
                                             .lineLimit(1)
+                                            .truncationMode(.middle)
                                         if blocker.count > 1 {
                                             Text("×\(blocker.count)")
                                                 .font(.system(size: 10, weight: .semibold))
@@ -1206,24 +1279,24 @@ struct PopoverView: View {
                                                 .padding(.vertical, 1)
                                                 .background(Color.orange.opacity(0.14), in: Capsule())
                                         }
-                                        if blocker.attributedName != nil {
-                                            Text("via \(blocker.holderName)")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
                                     }
-                                    Text("\(blocker.assertionType) · \(blocker.assertionName)")
+                                    Text([blocker.effect, blocker.reason].compactMap { $0 }.joined(separator: " · "))
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
+                                .help(blocker.technicalDetail)
 
                                 Spacer(minLength: 4)
 
-                                if let targetPID = blocker.controllablePID {
-                                    actionPill("Quit", icon: "xmark", tint: .secondary) {
-                                        model.quitProcess(pid: targetPID)
+                                if !blocker.targets.isEmpty {
+                                    let many = blocker.targets.count > 1
+                                    confirmPill(
+                                        many ? "Quit all" : "Quit",
+                                        confirm: many ? "Confirm \(blocker.targets.count)" : "Confirm Quit",
+                                        icon: "xmark.circle", key: "sleep:\(blocker.id)"
+                                    ) {
+                                        model.quit(blocker.targets, name: blocker.title)
                                     }
                                 }
                             }
@@ -1255,7 +1328,7 @@ struct PopoverView: View {
         HStack {
             Text(footerStatusText)
                 .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
 
             Spacer()
@@ -1272,8 +1345,8 @@ struct PopoverView: View {
         if model.areAlertsCurrentlyPaused {
             return "Alerts paused temporarily"
         }
-        let mode = model.helperActive ? "Deep helper" : "Rootless hybrid"
-        return "\(mode) · \(Int(model.settings.backgroundIntervalSeconds))s bg"
+        let every = "Checks every \(Int(model.settings.backgroundIntervalSeconds)) s"
+        return model.helperActive ? "\(every) · helper on" : every
     }
 
     // MARK: - Styling & Formatters
@@ -1294,6 +1367,11 @@ struct PopoverView: View {
         colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.16)
     }
 
+    /// For system processes `ps` only gives resident memory, often far below the real footprint.
+    private func memoryText(_ group: AppEnergyGroup) -> String {
+        (group.children.allSatisfy(\.fromSystemFallback) ? "≈" : "") + formatMemory(group.memoryBytes)
+    }
+
     private func formatMemory(_ bytes: UInt64) -> String {
         let mb = Double(bytes) / (1024.0 * 1024.0)
         if mb >= 1024.0 {
@@ -1309,6 +1387,6 @@ struct PopoverView: View {
             let dur = secs >= 60 ? "\(secs / 60)m \(secs % 60)s" : "\(secs)s"
             return "\(start) · lasted \(dur)"
         }
-        return "\(start) · ongoing"
+        return spike.isResolved ? "\(start) · end not recorded" : "\(start) · ongoing"
     }
 }

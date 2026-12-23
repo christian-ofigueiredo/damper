@@ -676,7 +676,7 @@ enum CLI {
             return ok ? 0 : 1
 
         default:
-            emitError("Usage: damper helper status | damper helper restart <coreaudiod|mds_stores|bluetoothd>", json: json)
+            emitError("Usage: damper helper status | damper helper restart <coreaudiod|bluetoothd>", json: json)
             return 1
         }
     }
@@ -789,7 +789,7 @@ enum CLI {
         System Helper & Agents:
           sleep-drain [--since 7d]    Recorded battery % and mAh lost while asleep
           helper status               Check SMAppService privileged helper status
-          helper restart <service>    Restart allowlisted daemon (coreaudiod, mds_stores, bluetoothd)
+          helper restart <service>    Restart allowlisted daemon (coreaudiod, bluetoothd)
           mcp                         Start stdio JSON-RPC 2.0 MCP server for AI agents
 
         Global Options:

@@ -29,7 +29,7 @@ Activity Monitor misses common battery and RAM culprits:
 - **Fragmented helpers:** Electron/Chromium/editor apps split load across 10–60 helper PIDs, hiding the parent app's true cost. Damper rolls nested helpers into their host app while keeping Terminal CLI tools separate.
 - **Short-lived spikes vanish:** Damper runs in the menu bar at `< 1%` of one core and logs 7 days of local SQLite history, catching runaway processes that spiked and calmed down before you looked.
 - **No attribution for system daemons:** Damper resolves `IOPM` sleep blockers (e.g., `coreaudiod` or `runningboardd`) back to the responsible user app and surfaces live AppleSMC Watts + GPU Watts + RAM/Swap Pressure.
-- **Graduated, safe intervention:** **Pause / Resume** (`SIGSTOP`/`SIGCONT`, automatically resumed on quit), graceful **Quit**, two-step confirmed **Force Quit**, `launchd KeepAlive` respawn warnings, and hard guardrails on protected core macOS daemons (`WindowServer`, `kernel_task`, `launchd`, `loginwindow`, etc.).
+- **Graduated, safe intervention:** **Pause / Resume** for a whole app (`SIGSTOP`/`SIGCONT`, automatically resumed on quit), **Quit** and **Force Quit** with a second click to confirm, quitting just one process inside an app, a check that a PID was not reused, `launchd KeepAlive` respawn warnings, and hard guardrails on protected core macOS daemons (`WindowServer`, `kernel_task`, `launchd`, `loginwindow`, etc.).
 
 ## Features
 
@@ -42,7 +42,7 @@ Activity Monitor misses common battery and RAM culprits:
     <img src="docs/screenshots/settings-helper.png" alt="Damper Settings — Optional SMAppService Helper & CLI" width="440" />
   </p>
   - **Strict XPC security:** every incoming connection enforces `NSXPCConnection.setCodeSigningRequirement` pinning both Bundle Identifier (`com.christianfigueiredo.damper` / `com.christianfigueiredo.damper.cli`) and Team ID.
-  - **Least-privilege surface:** read-only `proc_pid_rusage` across system UIDs (native wakeups/s on `WindowServer`, `coreaudiod`, `mds_stores` without spawning `/bin/ps`) + a hardcoded 3-service restart allowlist (`coreaudiod`, `mds_stores`, `bluetoothd`). Never accepts arbitrary targets or kills critical macOS processes.
+  - **Least-privilege surface:** read-only `proc_pid_rusage` across system UIDs (native wakeups/s on `WindowServer`, `coreaudiod`, `mds_stores` without spawning `/bin/ps`) + a hardcoded 2-service restart allowlist (`coreaudiod`, `bluetoothd`). Never accepts arbitrary targets or kills critical macOS processes.
 - **Local CLI & stdio MCP server (`damper mcp`):** zero embedded AI, zero cloud, zero telemetry; 13 JSON-RPC 2.0 tools for AI agents.
 
 ## CLI (`damper`)
@@ -57,7 +57,7 @@ damper record [--interval 5] [--duration 60] [--ignore "DaVinci Resolve,Xcode"]
 damper history [--since 6h] [--points 48] [--json]
 damper spikes [--since 24h] [--json]
 damper sleep-drain [--since 7d] [--json]
-damper helper status | restart <coreaudiod|mds_stores|bluetoothd>
+damper helper status | restart <coreaudiod|bluetoothd>
 damper pause <pid>
 damper resume <pid> | --all
 damper paused

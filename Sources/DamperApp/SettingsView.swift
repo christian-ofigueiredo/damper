@@ -44,7 +44,9 @@ struct SettingsView: View {
                 }
                 .tag(SettingsTab.helper)
         }
-        .frame(width: 520, height: 625)
+        // The tab strip sat right against the title bar.
+        .padding(.top, 10)
+        .frame(width: 520, height: 635)
         .onAppear {
             model.refreshHelperStatus()
         }
@@ -82,11 +84,11 @@ struct SettingsView: View {
                 .onChange(of: settings.backgroundIntervalSeconds) { _, _ in onSettingsChanged() }
             }
 
-            Section("Runaway Battery & Memory Alerts") {
-                Toggle("Notify on sustained high battery drain", isOn: $settings.alertsEnabled)
+            Section("Alerts") {
+                Toggle("Notify on high drain while on battery", isOn: $settings.alertsEnabled)
                     .onChange(of: settings.alertsEnabled) { _, _ in onSettingsChanged() }
 
-                Toggle("Notify on Warning / Critical memory pressure", isOn: $settings.memoryPressureAlertsEnabled)
+                Toggle("Notify when memory runs short", isOn: $settings.memoryPressureAlertsEnabled)
                     .onChange(of: settings.memoryPressureAlertsEnabled) { _, _ in onSettingsChanged() }
 
                 HStack {
@@ -121,7 +123,7 @@ struct SettingsView: View {
                 .onChange(of: settings.sustainedSeconds) { _, _ in onSettingsChanged() }
             }
 
-            Section("Ignored Apps (No Alerts)") {
+            Section("Apps That Never Alert") {
                 HStack(spacing: 8) {
                     TextField("", text: $newIgnoredApp, prompt: Text("App name (e.g. DaVinci Resolve)"))
                         .labelsHidden()
@@ -155,7 +157,7 @@ struct SettingsView: View {
                 }
 
                 if settings.ignoredApps.isEmpty {
-                    Text("No ignored apps yet.")
+                    Text("None yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -184,18 +186,18 @@ struct SettingsView: View {
 
     private var helperAndCLITab: some View {
         Form {
-            Section("Deep System Helper (Optional)") {
+            Section("System Helper (Optional)") {
                 Toggle(isOn: Binding(
                     get: { model.helperStatus == .enabled || model.helperStatus == .requiresApproval },
                     set: { model.setHelperEnabled($0) }
                 )) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 7) {
-                            Text("Enable SMAppService Helper")
+                            Text("Use the system helper")
                                 .font(.body.weight(.medium))
                             helperStatusBadge
                         }
-                        Text("Optional signed root daemon. Adds native wakeups/s on WindowServer, coreaudiod, and mds_stores without running /bin/ps, plus safe restarts for 3 allowlisted services.")
+                        Text("Runs with administrator rights. Adds wakeups and full memory for system processes, and can restart the two services below. macOS asks you to approve it.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -231,13 +233,13 @@ struct SettingsView: View {
                 }
 
                 if model.helperStatus != .enabled {
-                    Text("Default Rootless Hybrid mode is active — zero passwords, zero background daemons. XPC strictly verifies Damper's code-signing Team ID when enabled.")
+                    Text("Damper works without it, with no password and nothing extra running.")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
 
-            Section("Allowlisted Safe Service Restarts") {
+            Section("Restart a System Service") {
                 ForEach(DamperHelperConstants.allowedServices) { svc in
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
@@ -259,10 +261,10 @@ struct SettingsView: View {
                 }
             }
 
-            Section("CLI & Agent Control (MCP)") {
+            Section("Command Line & Agents") {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Local CLI & stdio MCP server")
+                        Text("MCP server for AI agents")
                             .font(.body.weight(.medium))
                         Text("/Applications/Damper.app/Contents/Helpers/damper mcp")
                             .font(.system(size: 11, design: .monospaced))

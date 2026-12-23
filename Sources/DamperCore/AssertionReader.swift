@@ -39,7 +39,6 @@ public enum AssertionReader {
         "PreventSystemSleep",
         "NoIdleSleepAssertion",
         "NoDisplaySleepAssertion",
-        "PreventDiskIdle",
         "NetworkClientActive",
     ]
 
@@ -56,13 +55,13 @@ public enum AssertionReader {
             let holderPID = pid_t(pidKey.int32Value)
             for item in entries {
                 let type = (item["AssertType"] as? String) ?? ""
-                let blocks = sleepBlockingTypes.contains(type)
-                if onlySleepBlockers && !blocks {
-                    continue
-                }
 
                 let holderName = (item["Process Name"] as? String) ?? ""
                 let assertName = (item["AssertName"] as? String) ?? ""
+                // macOS holds this one whenever the screen is on, so it says nothing about what blocks sleep.
+                let isScreenOn = holderName == "powerd" && assertName.localizedCaseInsensitiveContains("while display is on")
+                let blocks = sleepBlockingTypes.contains(type) && !isScreenOn
+                if onlySleepBlockers && !blocks { continue }
 
                 // coreaudiod / powerd often set "AssertionOnBehalfOfPID" or similar keys.
                 var attributed: pid_t? = nil

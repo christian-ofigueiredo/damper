@@ -124,13 +124,13 @@ public final class SpikeDetector: @unchecked Sendable {
 
         let reason: String
         if highWatts && runawayApp {
-            reason = String(format: "High draw (%.1f W) led by %@ (score %.0f)", watts, culpritName, culpritScore)
+            reason = String(format: "High draw (%.1f W), led by %@", watts, culpritName)
         } else if highWatts {
-            reason = String(format: "Sustained %@ (%.1f W) — top: %@",
+            reason = String(format: "Sustained %@ (%.1f W), led by %@",
                             onBattery ? "battery drain" : "system load",
                             watts, culpritName)
         } else {
-            reason = String(format: "Runaway app %@ (%.0f%% CPU, %.0f%% GPU)",
+            reason = String(format: "%@ busy at %.0f%% CPU, %.0f%% GPU",
                             culpritName, culprit?.cpuPercent ?? 0, culprit?.gpuPercent ?? 0)
         }
 
@@ -144,6 +144,7 @@ public final class SpikeDetector: @unchecked Sendable {
                     active.peakScore = culpritScore
                     active.culpritName = culpritName
                     active.culpritGroupID = culpritID
+                    active.reason = reason
                 }
                 activeSpike = active
 
@@ -156,6 +157,7 @@ public final class SpikeDetector: @unchecked Sendable {
                         peakScore: active.peakScore,
                         culpritName: active.culpritName,
                         culpritGroupID: active.culpritGroupID,
+                        reason: active.reason,
                         resolved: false
                     )
                 }
@@ -173,6 +175,7 @@ public final class SpikeDetector: @unchecked Sendable {
                             peakScore: active.peakScore,
                             culpritName: active.culpritName,
                             culpritGroupID: active.culpritGroupID,
+                        reason: active.reason,
                             resolved: true
                         )
                     }

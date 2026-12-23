@@ -94,6 +94,10 @@ public enum ProcessControlError: Error, LocalizedError, Sendable {
     case permissionDenied(pid: pid_t, ownerUID: uid_t)
     case confirmationRequired(pid: pid_t, name: String)
     case signalFailed(pid: pid_t, errno: Int32)
+    case processReplaced(pid_t)
+    case wouldFreeze(name: String)
+    case wouldFreezeCaller(name: String)
+    case nameMismatch(pid: pid_t, expected: String, actual: String)
 
     public var errorDescription: String? {
         switch self {
@@ -102,7 +106,7 @@ public enum ProcessControlError: Error, LocalizedError, Sendable {
         case .processNotFound(let p):
             return "Process \(p) no longer exists."
         case .cannotTargetSelf:
-            return "Refusing to signal Damper's own process."
+            return "Refusing to signal Damper itself. Use Quit Damper instead."
         case .protectedProcess(let name, let hint):
             if let hint { return "Refusing to terminate protected macOS process '\(name)'. \(hint)" }
             return "Refusing to terminate protected macOS process '\(name)'."
@@ -112,72 +116,127 @@ public enum ProcessControlError: Error, LocalizedError, Sendable {
             return "Force killing '\(name)' (PID \(pid)) requires explicit confirmation (--force)."
         case .signalFailed(let pid, let code):
             return "Signal to PID \(pid) failed: \(String(cString: strerror(code))) (errno \(code))."
+        case .processReplaced(let pid):
+            return "That process already ended and PID \(pid) belongs to another one now. Nothing was done."
+        case .wouldFreeze(let name):
+            return "Pausing '\(name)' would freeze the desktop. Quit it instead: macOS opens it again."
+        case .wouldFreezeCaller(let name):
+            return "Refusing to pause '\(name)': it runs this command, so nothing could resume it."
+        case .nameMismatch(let pid, let expected, let actual):
+            return "PID \(pid) is '\(actual)', not '\(expected)'. Nothing was done."
         }
     }
 }
 
-/// Tracks PIDs paused (`SIGSTOP`) by Damper so we can show a clear "Paused" badge
-/// and automatically `SIGCONT` every paused process if Damper quits.
+/// One exact process: a PID alone can be handed to another program after this one ends.
+public struct ProcessTarget: Sendable, Hashable, Codable {
+    public let pid: pid_t
+    /// 0 when unknown, which skips the check.
+    public let startAbstime: UInt64
+
+    public init(pid: pid_t, startAbstime: UInt64 = 0) {
+        self.pid = pid
+        self.startAbstime = startAbstime
+    }
+
+    /// Start time of whatever holds this PID now, or nil when nothing readable does.
+    static func currentStart(of pid: pid_t) -> UInt64? {
+        var ru = rusage_info_v6()
+        let result = withUnsafeMutablePointer(to: &ru) { ptr in
+            ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
+        }
+        return result == 0 ? ru.ri_proc_start_abstime : nil
+    }
+
+    var isStillThere: Bool {
+        guard let now = Self.currentStart(of: pid) else { return kill(pid, 0) == 0 || errno == EPERM }
+        return startAbstime == 0 || now == startAbstime
+    }
+}
+
+/// Processes Damper paused, so they can be shown and always resumed.
+///
+/// The file is the source of truth: the app, the CLI and the MCP server share it, so each one sees
+/// (and never erases) what the others paused.
 public final class PausedProcessLedger: @unchecked Sendable {
     public struct Entry: Sendable, Codable, Equatable {
         public let pid: pid_t
         public let name: String
         public let pausedAt: Date
+        /// Missing in files written by older versions.
+        public let startAbstime: UInt64?
+        /// App the process belongs to, when a whole app was paused.
+        public let group: String?
+
+        public var target: ProcessTarget { ProcessTarget(pid: pid, startAbstime: startAbstime ?? 0) }
+        public var displayName: String { group ?? name }
     }
 
     private let lock = NSLock()
     private let fileURL: URL?
     private var entries: [pid_t: Entry] = [:]
+    private var loadedStamp: Date?
 
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
-        loadFromDisk()
     }
 
-    public func add(pid: pid_t, name: String) {
-        lock.lock()
-        entries[pid] = Entry(pid: pid, name: name, pausedAt: Date())
-        saveLocked()
-        lock.unlock()
+    public func add(pid: pid_t, name: String, group: String? = nil) {
+        let entry = Entry(pid: pid, name: name, pausedAt: Date(), startAbstime: ProcessTarget.currentStart(of: pid), group: group)
+        mutate { $0[pid] = entry }
     }
 
     public func remove(pid: pid_t) {
-        lock.lock()
-        entries.removeValue(forKey: pid)
-        saveLocked()
-        lock.unlock()
+        mutate { $0.removeValue(forKey: pid) }
     }
 
     public func contains(pid: pid_t) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries[pid] != nil
+        allEntries().contains { $0.pid == pid }
     }
 
     public func allEntries() -> [Entry] {
         lock.lock()
         defer { lock.unlock() }
-        return Array(entries.values).sorted { $0.pausedAt < $1.pausedAt }
+        if let fileURL {
+            let stamp = Self.modified(fileURL)
+            if stamp != loadedStamp {
+                entries = Self.load(fileURL)
+                loadedStamp = stamp
+            }
+        }
+        return entries.values.filter { $0.target.isStillThere }.sorted { $0.pausedAt < $1.pausedAt }
     }
 
-    private func loadFromDisk() {
-        guard let fileURL, let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([Entry].self, from: data) else {
+    private func mutate(_ change: (inout [pid_t: Entry]) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let fileURL else {
+            change(&entries)
             return
         }
-        // Only keep PIDs that still exist.
-        for e in decoded where kill(e.pid, 0) == 0 {
-            entries[e.pid] = e
-        }
-    }
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Another Damper process may be writing too: read, change and write under one lock.
+        let guardFile = open(fileURL.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        if guardFile >= 0 { flock(guardFile, LOCK_EX) }
+        defer { if guardFile >= 0 { flock(guardFile, LOCK_UN); close(guardFile) } }
 
-    private func saveLocked() {
-        guard let fileURL else { return }
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        entries = Self.load(fileURL)
+        change(&entries)
         if let data = try? JSONEncoder().encode(Array(entries.values)) {
             try? data.write(to: fileURL, options: .atomic)
         }
+        loadedStamp = Self.modified(fileURL)
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    /// Entries whose process ended, or whose PID now belongs to another program, are dropped.
+    private static func load(_ url: URL) -> [pid_t: Entry] {
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode([Entry].self, from: data) else { return [:] }
+        return Dictionary(saved.filter { $0.target.isStillThere }.map { ($0.pid, $0) }, uniquingKeysWith: { $1 })
     }
 }
 
@@ -297,14 +356,14 @@ public final class ProcessController: @unchecked Sendable {
         )
     }
 
-    public func pause(pid: pid_t) throws -> ProcessActionResult {
-        let info = try validateControllable(pid: pid, action: .pause)
+    public func pause(pid: pid_t, startAbstime: UInt64 = 0, group: String? = nil) throws -> ProcessActionResult {
+        let info = try validateControllable(pid: pid, startAbstime: startAbstime, action: .pause)
         if kill(pid, SIGSTOP) != 0 {
             let code = errno
             logIntervention(pid: pid, name: info.name, action: .pause, ok: false, detail: "errno \(code)")
             throw ProcessControlError.signalFailed(pid: pid, errno: code)
         }
-        pausedLedger.add(pid: pid, name: info.name)
+        pausedLedger.add(pid: pid, name: info.name, group: group)
         let msg = "Paused '\(info.name)' (PID \(pid)) via SIGSTOP. Use resume to continue without losing state."
         logIntervention(pid: pid, name: info.name, action: .pause, ok: true, detail: msg)
         return ProcessActionResult(
@@ -337,6 +396,55 @@ public final class ProcessController: @unchecked Sendable {
         )
     }
 
+    /// Pauses every process of an app: stopping only the main one leaves its helpers running.
+    public func pauseApp(name: String, targets: [ProcessTarget]) throws -> ProcessActionResult {
+        var paused = 0
+        var firstError: Error?
+        for target in targets {
+            do {
+                _ = try pause(pid: target.pid, startAbstime: target.startAbstime, group: name)
+                paused += 1
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        guard paused > 0 else { throw firstError ?? ProcessControlError.processNotFound(targets.first?.pid ?? 0) }
+        return ProcessActionResult(
+            pid: targets.first?.pid ?? 0, processName: name, action: .pause, succeeded: true,
+            message: "Paused \(name)\(paused > 1 ? " (\(paused) processes)" : "").", warning: nil
+        )
+    }
+
+    /// Resumes what Damper paused among these processes.
+    public func resumeApp(name: String, pids: Set<pid_t>) -> ProcessActionResult {
+        let entries = pausedLedger.allEntries().filter { pids.contains($0.pid) || $0.group == name }
+        let resumed = entries.filter { (try? resume(pid: $0.pid)) != nil }.count
+        return ProcessActionResult(
+            pid: entries.first?.pid ?? 0, processName: name, action: .resume, succeeded: resumed > 0,
+            message: resumed > 0 ? "Resumed \(name)." : "\(name) was not paused.", warning: nil
+        )
+    }
+
+    /// Quits several processes that do the same job (such as 16 copies of one script).
+    public func quitAll(name: String, targets: [ProcessTarget]) throws -> ProcessActionResult {
+        var done = 0
+        var warning: String?
+        var firstError: Error?
+        for target in targets {
+            do {
+                warning = try quit(pid: target.pid, startAbstime: target.startAbstime).warning ?? warning
+                done += 1
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        guard done > 0 else { throw firstError ?? ProcessControlError.processNotFound(targets.first?.pid ?? 0) }
+        return ProcessActionResult(
+            pid: targets.first?.pid ?? 0, processName: name, action: .quit, succeeded: true,
+            message: "Asked \(name) to quit\(done > 1 ? " (\(done) processes)" : "").", warning: warning
+        )
+    }
+
     /// Safety cleanup called when Damper quits: resumes every process Damper paused.
     @discardableResult
     public func resumeAllPaused() -> [ProcessActionResult] {
@@ -351,14 +459,20 @@ public final class ProcessController: @unchecked Sendable {
         return results
     }
 
-    public func quit(pid: pid_t) throws -> ProcessActionResult {
-        let info = try validateControllable(pid: pid, action: .quit)
+    public func quit(pid: pid_t, startAbstime: UInt64 = 0, expectedName: String? = nil) throws -> ProcessActionResult {
+        let info = try validateControllable(pid: pid, startAbstime: startAbstime, expectedName: expectedName, action: .quit)
         let warning = info.launchd?.respawnHint
 
         // Resume first if paused so the process can handle graceful termination cleanly.
+        // The whole app, if it was paused as one: its main process may wait for a helper to answer.
         if info.isStopped {
             _ = kill(pid, SIGCONT)
+            let entries = pausedLedger.allEntries()
+            let group = entries.first { $0.pid == pid }?.group
             pausedLedger.remove(pid: pid)
+            for entry in entries where group != nil && entry.group == group && entry.pid != pid {
+                _ = try? resume(pid: entry.pid)
+            }
         }
 
         var usedGracefulAppTerminate = false
@@ -387,8 +501,8 @@ public final class ProcessController: @unchecked Sendable {
         )
     }
 
-    public func forceKill(pid: pid_t, confirmForce: Bool) throws -> ProcessActionResult {
-        let info = try validateControllable(pid: pid, action: .forceKill)
+    public func forceKill(pid: pid_t, startAbstime: UInt64 = 0, expectedName: String? = nil, confirmForce: Bool) throws -> ProcessActionResult {
+        let info = try validateControllable(pid: pid, startAbstime: startAbstime, expectedName: expectedName, action: .forceKill)
         guard confirmForce else {
             throw ProcessControlError.confirmationRequired(pid: pid, name: info.name)
         }
@@ -401,7 +515,7 @@ public final class ProcessController: @unchecked Sendable {
         }
         pausedLedger.remove(pid: pid)
 
-        let msg = "Force-killed '\(info.name)' (PID \(pid)) via SIGKILL."
+        let msg = "Force quit '\(info.name)' (PID \(pid))."
         logIntervention(pid: pid, name: info.name, action: .forceKill, ok: true, detail: msg)
         return ProcessActionResult(
             pid: pid,
@@ -413,11 +527,32 @@ public final class ProcessController: @unchecked Sendable {
         )
     }
 
-    private func validateControllable(pid: pid_t, action: ProcessActionKind) throws -> ProcessInspection {
+    private func validateControllable(
+        pid: pid_t,
+        startAbstime: UInt64 = 0,
+        expectedName: String? = nil,
+        action: ProcessActionKind
+    ) throws -> ProcessInspection {
         guard pid > 1 else { throw ProcessControlError.invalidPID(pid) }
         if pid == getpid() { throw ProcessControlError.cannotTargetSelf }
 
         let info = try inspect(pid: pid)
+        guard ProcessTarget(pid: pid, startAbstime: startAbstime).isStillThere else {
+            throw ProcessControlError.processReplaced(pid)
+        }
+        if let expectedName {
+            let app = info.bundlePath.map(AppGrouper.appDisplayName(fromBundlePath:))
+            guard [info.name, app].contains(where: { $0?.caseInsensitiveCompare(expectedName) == .orderedSame }) else {
+                throw ProcessControlError.nameMismatch(pid: pid, expected: expectedName, actual: info.name)
+            }
+        }
+        if info.executablePath.hasSuffix("/Damper.app/Contents/MacOS/Damper") { throw ProcessControlError.cannotTargetSelf }
+        if action == .pause {
+            if AppGrouper.freezesDesktopWhenPaused(info.name) { throw ProcessControlError.wouldFreeze(name: info.name) }
+            if Self.buildAncestors(startingAtPPID: getppid()).contains(where: { $0.pid == pid }) || pid == getppid() {
+                throw ProcessControlError.wouldFreezeCaller(name: info.name)
+            }
+        }
         if info.isProtected {
             logIntervention(pid: pid, name: info.name, action: action, ok: false, detail: "blocked: protected macOS process")
             throw ProcessControlError.protectedProcess(name: info.name, hint: info.diagnosticHint)

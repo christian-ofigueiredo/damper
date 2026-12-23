@@ -249,6 +249,9 @@ struct HistoryWindowView: View {
     @Bindable var historyModel: HistoryWindowModel
     let alertWattsThreshold: Double
 
+    /// Fits "100W", "100%" and "64G": both charts of a pair must end at the same x.
+    private static let axisLabelWidth: CGFloat = 30
+
     @State private var hoveredDate: Date?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -270,7 +273,7 @@ struct HistoryWindowView: View {
             .frame(maxHeight: .infinity)
         }
         .padding(16)
-        .frame(minWidth: 780, idealWidth: 880, minHeight: 580, idealHeight: 650)
+        .frame(minWidth: 780, idealWidth: 880, minHeight: 640, idealHeight: 700)
         .onAppear {
             if !historyModel.isCheckMode {
                 historyModel.reload()
@@ -291,7 +294,7 @@ struct HistoryWindowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Power, Memory & Battery History")
                     .font(.system(size: 16, weight: .semibold))
-                Text("\(historyModel.summary.sampleCount) samples in local SQLite (7-day retention)")
+                Text("\(historyModel.summary.sampleCount) samples, kept on this Mac for 7 days")
                     .font(.system(size: 11.5))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -336,26 +339,26 @@ struct HistoryWindowView: View {
         return HStack(spacing: 10) {
             kpiCard(
                 title: "Total Energy",
-                value: String(format: "%.2f Wh", historyModel.summary.totalWattHours),
+                value: PowerFormat.wattHours(historyModel.summary.totalWattHours),
                 subtitle: "Over last \(historyModel.range.rawValue)",
                 tint: .primary
             )
             kpiCard(
-                title: "Average / Peak",
+                title: "Average Power",
                 value: String(format: "%.1f W", historyModel.summary.avgWatts),
                 subtitle: String(format: "Peak %.1f W", historyModel.summary.peakWatts),
-                tint: historyModel.summary.peakWatts >= alertWattsThreshold ? .orange : .primary
+                tint: .primary
             )
             kpiCard(
-                title: "Memory (Peak)",
+                title: "Peak Memory",
                 value: String(format: "%.1f GB", memPeak),
-                subtitle: String(format: "of %.0f GB · Swap %.1f GB", memTotal, swapPeak),
+                subtitle: String(format: "of %.0f · Swap %.1f GB", memTotal, swapPeak),
                 tint: memHigh ? .orange : .primary
             )
             kpiCard(
                 title: "Detected Spikes",
                 value: "\(historyModel.summary.spikeCount)",
-                subtitle: historyModel.summary.spikeCount == 0 ? "All calm" : "Runaway / high drain",
+                subtitle: historyModel.summary.spikeCount == 0 ? "All calm" : "High use, 30 s or more",
                 tint: historyModel.summary.spikeCount > 0 ? .orange : .primary
             )
             kpiCard(
@@ -364,7 +367,7 @@ struct HistoryWindowView: View {
                     ? "−\(historyModel.summary.totalSleepPercentDrop)%"
                     : "0%",
                 subtitle: historyModel.summary.sleepEventCount == 0
-                    ? "No sleep cycles recorded"
+                    ? "No sleep recorded"
                     : "\(historyModel.summary.sleepEventCount) sleep cycle\(historyModel.summary.sleepEventCount == 1 ? "" : "s")",
                 tint: historyModel.summary.totalSleepPercentDrop >= 5 ? .orange : .primary
             )
@@ -383,7 +386,7 @@ struct HistoryWindowView: View {
             Text(subtitle)
                 .font(.system(size: 10.5))
                 .monospacedDigit()
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -464,12 +467,16 @@ struct HistoryWindowView: View {
     @ViewBuilder
     private var powerChartsBody: some View {
         if historyModel.timeline.count >= 2 {
-            let yMax = max(alertWattsThreshold + 8, (historyModel.timeline.map(\.systemWatts).max() ?? 20) * 1.15)
+            let onBattery = historyModel.timeline.contains(where: \.onBattery)
+            let yMax = max(onBattery ? alertWattsThreshold + 8 : 20, (historyModel.timeline.map(\.systemWatts).max() ?? 20) * 1.15)
 
             Chart {
-                RuleMark(y: .value("Alert", alertWattsThreshold))
-                    .foregroundStyle(Color.orange.opacity(0.45))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                // The alert level only means something on battery.
+                if onBattery {
+                    RuleMark(y: .value("Alert", alertWattsThreshold))
+                        .foregroundStyle(Color.orange.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
 
                 ForEach(Array(historyModel.timeline.enumerated()), id: \.offset) { _, pt in
                     AreaMark(
@@ -523,7 +530,8 @@ struct HistoryWindowView: View {
                             Text("\(Int(w.rounded()))W")
                                 .font(.system(size: 10))
                                 .monospacedDigit()
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(Color.secondary)
+                                .frame(width: Self.axisLabelWidth, alignment: .leading)
                         }
                     }
                 }
@@ -577,14 +585,15 @@ struct HistoryWindowView: View {
                             Text("\(Int(p))%")
                                 .font(.system(size: 10))
                                 .monospacedDigit()
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(Color.secondary)
+                                .frame(width: Self.axisLabelWidth, alignment: .leading)
                         }
                     }
                 }
             }
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                    AxisValueLabel(collisionResolution: .greedy)
+                    AxisValueLabel(format: timeAxisFormat, collisionResolution: .greedy)
                         .font(.system(size: 10))
                 }
             }
@@ -664,7 +673,8 @@ struct HistoryWindowView: View {
                             Text("\(Int(g.rounded()))G")
                                 .font(.system(size: 10))
                                 .monospacedDigit()
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(Color.secondary)
+                                .frame(width: Self.axisLabelWidth, alignment: .leading)
                         }
                     }
                 }
@@ -718,14 +728,15 @@ struct HistoryWindowView: View {
                             Text(String(format: "%.0fG", g))
                                 .font(.system(size: 10))
                                 .monospacedDigit()
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(Color.secondary)
+                                .frame(width: Self.axisLabelWidth, alignment: .leading)
                         }
                     }
                 }
             }
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                    AxisValueLabel(collisionResolution: .greedy)
+                    AxisValueLabel(format: timeAxisFormat, collisionResolution: .greedy)
                         .font(.system(size: 10))
                 }
             }
@@ -788,6 +799,12 @@ struct HistoryWindowView: View {
         }
     }
 
+    private var timeAxisFormat: Date.FormatStyle {
+        historyModel.range == .sevenDays
+            ? .dateTime.weekday(.abbreviated).day()
+            : .dateTime.hour().minute()
+    }
+
     private func legendDot(_ title: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
@@ -819,7 +836,7 @@ struct HistoryWindowView: View {
         return String(
             format: "%@ · Total %.1f W · GPU %.1f W · Battery %.0f%% (%@)",
             fmt.string(from: pt.timestamp), pt.systemWatts, pt.gpuWatts, pt.batteryPercent,
-            pt.isCharging ? "Charging" : "Battery"
+            pt.onBattery ? "on battery" : (pt.isCharging ? "charging" : "plugged in")
         )
     }
 
@@ -917,10 +934,6 @@ struct HistoryWindowView: View {
                                         Text("Avg \(PowerFormat.watts(row.avgWatts)) · Peak \(PowerFormat.watts(row.peakWatts))")
                                         Text("·")
                                         Text(String(format: "Peak %.0f%% CPU", row.peakCPUPercent))
-                                        if row.peakMemoryMB >= 512 {
-                                            Text("·")
-                                            Text("RAM \(formatMB(row.peakMemoryMB))")
-                                        }
                                     } else {
                                         Text("Avg \(formatMB(row.avgMemoryMB)) · Peak \(formatMB(row.peakMemoryMB))")
                                         Text("·")
@@ -928,7 +941,7 @@ struct HistoryWindowView: View {
                                     }
                                     if row.maxSleepAssertions > 0 {
                                         Text("·")
-                                        Text("Sleep(\(row.maxSleepAssertions))")
+                                        Text("\(row.maxSleepAssertions) sleep lock\(row.maxSleepAssertions == 1 ? "" : "s")")
                                             .foregroundStyle(.orange)
                                     }
                                 }
@@ -1006,7 +1019,7 @@ struct HistoryWindowView: View {
                                         .foregroundStyle(.secondary)
                                     Text(s.reason)
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                 }
                                 .padding(9)
@@ -1055,13 +1068,13 @@ struct HistoryWindowView: View {
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(rec.succeeded ? .green : .red)
                                     }
-                                    Text("PID \(rec.pid) · \(formatShortTime(rec.timestamp))")
+                                    Text(verbatim: "PID \(rec.pid) · \(formatShortTime(rec.timestamp))")
                                         .font(.system(size: 10))
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                     Text(rec.detail)
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                 }
                                 .padding(9)
@@ -1117,7 +1130,7 @@ struct HistoryWindowView: View {
         if let end = s.endedAt {
             return "\(start) · lasted \(formatDuration(end.timeIntervalSince(s.startedAt)))"
         }
-        return "\(start) · ongoing"
+        return s.isResolved ? "\(start) · end not recorded" : "\(start) · ongoing"
     }
 
     private func formatSleepWindow(_ ev: RecordedSleepEvent) -> String {

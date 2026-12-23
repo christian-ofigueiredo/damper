@@ -22,6 +22,8 @@ public struct ProcessMetrics: Sendable, Codable {
     public internal(set) var gpuWatts: Double
     /// True when macOS gives no energy reading for this process, so `cpuWatts` comes from its CPU time.
     public internal(set) var wattsEstimated: Bool
+    /// When the process started, in kernel ticks. With the PID it names one process: PIDs get reused.
+    public let startAbstime: UInt64
 
     public init(
         pid: pid_t,
@@ -39,7 +41,8 @@ public struct ProcessMetrics: Sendable, Codable {
         fromSystemFallback: Bool,
         cpuWatts: Double = 0,
         gpuWatts: Double = 0,
-        wattsEstimated: Bool = false
+        wattsEstimated: Bool = false,
+        startAbstime: UInt64 = 0
     ) {
         self.pid = pid
         self.ppid = ppid
@@ -57,6 +60,7 @@ public struct ProcessMetrics: Sendable, Codable {
         self.cpuWatts = cpuWatts
         self.gpuWatts = gpuWatts
         self.wattsEstimated = wattsEstimated
+        self.startAbstime = startAbstime
     }
 }
 
@@ -242,7 +246,8 @@ public final class ProcessSampler: @unchecked Sendable {
                 diskWriteBytesPerSec: diskW,
                 physicalFootprintBytes: rusage.ri_phys_footprint,
                 fromSystemFallback: false,
-                cpuWatts: cpuW
+                cpuWatts: cpuW,
+                startAbstime: startAbstime
             ))
         }
 

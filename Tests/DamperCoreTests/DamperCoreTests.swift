@@ -449,7 +449,7 @@ struct DamperCoreTests {
 
         // Safe restart allowlist contains exactly the 3 user-recoverable services
         #expect(DamperHelperConstants.service(forID: "coreaudiod") != nil)
-        #expect(DamperHelperConstants.service(forID: "mds_stores") != nil)
+        #expect(DamperHelperConstants.service(forID: "mds_stores") == nil)
         #expect(DamperHelperConstants.service(forID: "bluetoothd") != nil)
         #expect(DamperHelperConstants.service(forProcessName: "coreaudiod")?.id == "coreaudiod")
 
@@ -567,7 +567,6 @@ struct DamperCoreTests {
             freePages: 0, swapUsedBytes: 0, swapTotalBytes: 0, kernelPressureRaw: 2
         )
         #expect(warnSnap.pressureLevel == .warning)
-        #expect(warnSnap.pressurePercent >= 65.0)
 
         let critSnap = MemoryReader.compute(
             totalBytes: total, pageSize: pageSize,
@@ -576,7 +575,6 @@ struct DamperCoreTests {
             freePages: 0, swapUsedBytes: 0, swapTotalBytes: 0, kernelPressureRaw: 4
         )
         #expect(critSnap.pressureLevel == .critical)
-        #expect(critSnap.pressurePercent >= 85.0)
 
         // Live hardware read on this Mac (CI VMs may expose ~7 GB)
         let live = MemoryReader.read()
@@ -841,5 +839,104 @@ struct DamperCoreTests {
         #expect((me?.cpuWatts ?? 0) < 15)
         #expect(snap.groups.contains { $0.isSystem })
         #expect(snap.baseWatts >= 0)
+    }
+
+    // MARK: - Process actions
+
+    private func startSleeper(_ seconds: String = "60") throws -> Process {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        p.arguments = [seconds]
+        try p.run()
+        return p
+    }
+
+    private func isStopped(_ pid: pid_t) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == 4
+    }
+
+    @Test("Pausing an app stops all its processes, resuming starts them all, and both sides of the shared list agree")
+    func pauseWholeApp() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("damper-pause-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("paused.json")
+        let a = try startSleeper(), b = try startSleeper(), other = try startSleeper()
+        defer { for p in [a, b, other] { kill(p.processIdentifier, SIGCONT); p.terminate() } }
+
+        let app = ProcessController(pausedLedger: PausedProcessLedger(fileURL: file))
+        let cli = ProcessController(pausedLedger: PausedProcessLedger(fileURL: file))
+        _ = app.pausedLedger.allEntries()
+
+        _ = try cli.pause(pid: other.processIdentifier)
+        #expect(app.pausedLedger.contains(pid: other.processIdentifier))
+
+        _ = try app.pauseApp(name: "Demo", targets: [a, b].map { ProcessTarget(pid: $0.processIdentifier) })
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(isStopped(a.processIdentifier) && isStopped(b.processIdentifier))
+        // The app's pause did not erase the one made from the command line.
+        #expect(Set(cli.pausedLedger.allEntries().map(\.displayName)) == ["Demo", "sleep"])
+
+        #expect(app.resumeApp(name: "Demo", pids: [a.processIdentifier]).succeeded)
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(!isStopped(a.processIdentifier) && !isStopped(b.processIdentifier))
+        #expect(isStopped(other.processIdentifier))
+        #expect(app.resumeAllPaused().count == 1)
+    }
+
+    @Test("A reused PID, a wrong name, the desktop and the caller itself are refused")
+    func actionGuards() throws {
+        let p = try startSleeper()
+        defer { p.terminate() }
+        let ctrl = ProcessController()
+        let pid = p.processIdentifier
+        let start = try #require(ProcessTarget.currentStart(of: pid))
+
+        #expect(throws: ProcessControlError.self) { try ctrl.quit(pid: pid, startAbstime: start - 1) }
+        #expect(throws: ProcessControlError.self) { try ctrl.forceKill(pid: pid, expectedName: "Safari", confirmForce: true) }
+        #expect(throws: ProcessControlError.self) { try ctrl.pause(pid: getppid()) }
+        #expect(p.isRunning)
+        #expect(AppGrouper.freezesDesktopWhenPaused("Dock"))
+        #expect(!AppGrouper.freezesDesktopWhenPaused("Safari"))
+
+        _ = try ctrl.quit(pid: pid, startAbstime: start, expectedName: "sleep")
+        p.waitUntilExit()
+        #expect(!p.isRunning)
+    }
+
+    @Test("A list saved by an older version still loads, and entries of ended processes are dropped")
+    func pausedListCompatibility() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("damper-old-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let p = try startSleeper()
+        try Data(#"[{"pid":\#(p.processIdentifier),"name":"sleep","pausedAt":0},{"pid":99998,"name":"gone","pausedAt":0}]"#.utf8).write(to: file)
+        #expect(PausedProcessLedger(fileURL: file).allEntries().map(\.name) == ["sleep"])
+        p.terminate()
+        p.waitUntilExit()
+        #expect(PausedProcessLedger(fileURL: file).allEntries().isEmpty)
+    }
+
+    @Test("Events a previous run left open are closed without inventing an end, and the reason follows the culprit")
+    func spikesAreClosedAndConsistent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("damper-open-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(url: dir.appendingPathComponent("history.sqlite"))
+        let detector = SpikeDetector(policy: SpikePolicy(sustainedSeconds: 10))
+        let t0 = Date().addingTimeInterval(-3600)
+        for (second, name, score) in [(0.0, "First", 60.0), (10, "First", 60), (20, "Second", 90)] {
+            let snap = makeSyntheticSnapshot(at: t0.addingTimeInterval(second), dt: 10, batteryWatts: -30, appName: name, appScore: score)
+            try store.record(snapshot: snap)
+            _ = detector.evaluate(snapshot: snap, store: store)
+        }
+        var spike = try #require(try store.recentSpikes(since: t0.addingTimeInterval(-60)).first)
+        #expect(spike.culpritName == "Second")
+        #expect(spike.reason.contains("Second"))
+        #expect(!spike.isResolved)
+
+        try store.closeAbandonedSpikes()
+        spike = try #require(try store.recentSpikes(since: t0.addingTimeInterval(-60)).first)
+        #expect(spike.isResolved)
+        #expect(spike.endedAt == nil)
     }
 }

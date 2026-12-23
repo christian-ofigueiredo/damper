@@ -22,6 +22,9 @@ final class GlassMenuPanel: NSObject {
     private let glassHolder = NSView()
     private let glassMask = CAShapeLayer()
     private let glassContent = NSView()
+    /// Sits between the glass and the text: glass alone takes the brightness of whatever is behind it, and
+    /// Light Mode over a dark window ended up as black text on grey.
+    private let legibilityBacking = NSView()
     private var glassEffectView: NSView?
     private let shadowLayer = CALayer()
     private let edgeShadowLayer = CALayer()
@@ -58,8 +61,9 @@ final class GlassMenuPanel: NSObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .popUpMenu
+        // In this order: isFloatingPanel resets the level, and other apps' palettes then cover the panel.
         panel.isFloatingPanel = true
+        panel.level = .popUpMenu
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
@@ -84,6 +88,8 @@ final class GlassMenuPanel: NSObject {
         edgeShadowLayer.mask = edgeShadowMask
         stage.layer?.addSublayer(edgeShadowLayer)
 
+        legibilityBacking.wantsLayer = true
+        glassContent.addSubview(legibilityBacking)
         glassContent.addSubview(host.view)
 
         let glass: NSView
@@ -329,6 +335,7 @@ final class GlassMenuPanel: NSObject {
         glassHolder.frame = glassRect
         glassHolder.subviews.first?.frame = glassHolder.bounds
         glassContent.frame = glassHolder.bounds
+        legibilityBacking.frame = glassContent.bounds
         host.view.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
 
         let shape = Self.outline(width: size.width, body: size.height, tipX: tipX)
@@ -356,6 +363,7 @@ final class GlassMenuPanel: NSObject {
         rim.frame = glassRect
         rim.shape.path = shape
         let dark = panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        legibilityBacking.layer?.backgroundColor = Self.backing(dark: dark).cgColor
         #if compiler(>=6.2)
         if #available(macOS 26.0, *), let gv = glassEffectView as? NSGlassEffectView {
             // Keep Light Mode glass luminous and legible even when opened over dark apps/wallpapers.
@@ -364,6 +372,10 @@ final class GlassMenuPanel: NSObject {
         #endif
         rim.shape.strokeColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.14)).cgColor
         CATransaction.commit()
+    }
+
+    static func backing(dark: Bool) -> NSColor {
+        dark ? NSColor(white: 0.12, alpha: 0.62) : NSColor(white: 0.97, alpha: 0.78)
     }
 
     private static func outline(width w: CGFloat, body h: CGFloat, tipX ax: CGFloat) -> CGPath {

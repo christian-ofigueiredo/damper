@@ -19,6 +19,7 @@ public struct MemorySnapshot: Sendable, Codable {
     public let swapUsedBytes: UInt64
     public let swapTotalBytes: UInt64
     public let pressureLevel: MemoryPressureLevel
+    /// Memory macOS counts as not available, in percent (100 minus the kernel's free level).
     public let pressurePercent: Double
 
     public static let bytesPerGiB: Double = 1_073_741_824.0
@@ -125,7 +126,8 @@ public enum MemoryReader {
             freePages: UInt64(vmStats.free_count),
             swapUsedBytes: swapUsed,
             swapTotalBytes: swapTotal,
-            kernelPressureRaw: rawPressure
+            kernelPressureRaw: rawPressure,
+            kernelFreePercent: readKernelFreePercent()
         )
     }
 
@@ -147,7 +149,8 @@ public enum MemoryReader {
         freePages: UInt64,
         swapUsedBytes: UInt64,
         swapTotalBytes: UInt64,
-        kernelPressureRaw: Int32?
+        kernelPressureRaw: Int32?,
+        kernelFreePercent: Int32? = nil
     ) -> MemorySnapshot {
         let appPages = internalPages >= purgeablePages ? (internalPages - purgeablePages) : 0
         let appBytes = appPages &* pageSize
@@ -158,7 +161,6 @@ public enum MemoryReader {
         let usedBytes = min(totalBytes, appBytes &+ wiredBytes &+ compressedBytes)
 
         let usedRatio = totalBytes > 0 ? (Double(usedBytes) / Double(totalBytes)) : 0.0
-        let compRatio = totalBytes > 0 ? (Double(compressedBytes) / Double(totalBytes)) : 0.0
 
         let level: MemoryPressureLevel
         if let raw = kernelPressureRaw {
@@ -175,16 +177,7 @@ public enum MemoryReader {
             else { level = .normal }
         }
 
-        // Smooth 0..100 pressure percentage anchored to Activity Monitor's green/amber/red bands.
-        var pct = min(100.0, (usedRatio * 0.85 + compRatio * 0.65) * 100.0)
-        switch level {
-        case .normal:
-            pct = min(pct, 64.0)
-        case .warning:
-            pct = max(65.0, min(pct, 84.0))
-        case .critical:
-            pct = max(85.0, pct)
-        }
+        let pct = kernelFreePercent.map { 100.0 - Double($0) } ?? usedRatio * 100.0
 
         return MemorySnapshot(
             timestamp: timestamp,
@@ -218,6 +211,16 @@ public enum MemoryReader {
             return (0, 0)
         }
         return (xsw.xsu_used, xsw.xsu_total)
+    }
+
+    /// The same figure `memory_pressure` prints as "free percentage".
+    private static func readKernelFreePercent() -> Int32? {
+        var percent: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_level", &percent, &size, nil, 0) == 0, (0...100).contains(percent) else {
+            return nil
+        }
+        return percent
     }
 
     private static func readKernelPressureLevel() -> Int32? {

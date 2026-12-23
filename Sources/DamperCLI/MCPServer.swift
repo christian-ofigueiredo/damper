@@ -300,11 +300,15 @@ final class DamperMCPServer {
                 throw ProcessControlError.invalidPID(0)
             }
             let force = (args["force"] as? Bool) ?? false
+            let expected = (args["expected_name"] as? String)?.trimmingCharacters(in: .whitespaces)
+            if force && (expected ?? "").isEmpty {
+                throw NSError(domain: "DamperMCP", code: 4, userInfo: [NSLocalizedDescriptionKey: "force=true also needs 'expected_name' (the process or app name), so a wrong or reused PID is never killed. Unsaved work is lost: ask the user first."])
+            }
             let ctrl = CLI.makeController(dataDir: dataDir)
             if force {
-                return try encodeText(try ctrl.forceKill(pid: pid_t(pidVal), confirmForce: true))
+                return try encodeText(try ctrl.forceKill(pid: pid_t(pidVal), expectedName: expected, confirmForce: true))
             } else {
-                return try encodeText(try ctrl.quit(pid: pid_t(pidVal)))
+                return try encodeText(try ctrl.quit(pid: pid_t(pidVal), expectedName: expected))
             }
 
         case "damper_restart_service":
@@ -465,23 +469,24 @@ final class DamperMCPServer {
         ],
         [
             "name": "damper_quit_process",
-            "description": "Gracefully terminate a user-owned process (NSRunningApplication.terminate / SIGTERM), or pass force=true for SIGKILL. Always blocked on protected macOS core processes and warns if launchd KeepAlive will respawn it.",
+            "description": "Gracefully terminate a user-owned process (NSRunningApplication.terminate / SIGTERM), or pass force=true for SIGKILL (loses unsaved work, and needs expected_name). Always blocked on protected macOS core processes and warns if launchd KeepAlive will respawn it.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
                     "pid": ["type": "integer"],
                     "force": ["type": "boolean", "description": "Send SIGKILL instead of graceful quit (default false)"],
+                    "expected_name": ["type": "string", "description": "Process or app name the PID must have. Required with force."],
                 ],
                 "required": ["pid"],
             ],
         ],
         [
             "name": "damper_restart_service",
-            "description": "Restart an allowlisted recoverable macOS daemon (coreaudiod, mds_stores, bluetoothd) via Damper's opt-in SMAppService privileged helper.",
+            "description": "Restart an allowlisted recoverable macOS daemon (coreaudiod, bluetoothd) via Damper's opt-in SMAppService privileged helper.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
-                    "service_id": ["type": "string", "enum": ["coreaudiod", "mds_stores", "bluetoothd"]],
+                    "service_id": ["type": "string", "enum": ["coreaudiod", "bluetoothd"]],
                 ],
                 "required": ["service_id"],
             ],

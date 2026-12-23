@@ -309,10 +309,10 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             let view = HistoryWindowView(historyModel: hm, alertWattsThreshold: settings.batteryAlertWatts)
             let host = NSHostingController(rootView: view)
             let created = NSWindow(contentViewController: host)
-            created.title = "Damper — Power, Memory & Battery History"
+            created.title = "Damper History"
             created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            created.minSize = NSSize(width: 780, height: 580)
-            created.setContentSize(NSSize(width: 880, height: 650))
+            created.minSize = NSSize(width: 780, height: 668)
+            created.setContentSize(NSSize(width: 880, height: 700))
             created.collectionBehavior = [.moveToActiveSpace]
             created.isReleasedWhenClosed = false
             created.delegate = self
@@ -444,9 +444,9 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             let view = HistoryWindowView(historyModel: hm, alertWattsThreshold: settings.batteryAlertWatts)
             let host = NSHostingController(rootView: view)
             let win = NSWindow(contentViewController: host)
-            win.title = "Damper — Power, Memory & Battery History"
+            win.title = "Damper History"
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            win.setContentSize(NSSize(width: 880, height: 650))
+            win.setContentSize(NSSize(width: 880, height: 700))
             win.appearance = NSAppearance(named: appearance)
             win.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
             let frame = targetScreen.visibleFrame

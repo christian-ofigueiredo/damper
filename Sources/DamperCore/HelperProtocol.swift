@@ -40,13 +40,6 @@ public enum DamperHelperConstants {
             summary: "Restarts macOS audio daemon to clear stuck sleep assertions or runaway audio wakeups."
         ),
         SafeRestartableService(
-            id: "mds_stores",
-            displayName: "Spotlight Indexer (mds_stores)",
-            processName: "mds_stores",
-            launchdTarget: "system/com.apple.metadata.mds.stores",
-            summary: "Restarts Spotlight's store worker if indexing stalls."
-        ),
-        SafeRestartableService(
             id: "bluetoothd",
             displayName: "Bluetooth Daemon (bluetoothd)",
             processName: "bluetoothd",

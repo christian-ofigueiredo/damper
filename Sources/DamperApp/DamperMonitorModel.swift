@@ -35,38 +35,18 @@ enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// One reason the Mac stays awake, in plain words. Copies of the same program share one row.
 struct ResolvedSleepBlocker: Identifiable, Sendable {
     let id: String
-    let holderPID: pid_t
-    let holderName: String
-    let attributedPID: pid_t?
-    let attributedName: String?
-    let assertionType: String
-    let assertionName: String
-    let controllablePID: pid_t?
+    let title: String
+    let effect: String
+    /// Nil when macOS gives nothing a person would understand.
+    let reason: String?
+    /// What macOS calls it, for the tooltip.
+    let technicalDetail: String
     let count: Int
-
-    init(
-        id: String,
-        holderPID: pid_t,
-        holderName: String,
-        attributedPID: pid_t?,
-        attributedName: String?,
-        assertionType: String,
-        assertionName: String,
-        controllablePID: pid_t?,
-        count: Int = 1
-    ) {
-        self.id = id
-        self.holderPID = holderPID
-        self.holderName = holderName
-        self.attributedPID = attributedPID
-        self.attributedName = attributedName
-        self.assertionType = assertionType
-        self.assertionName = assertionName
-        self.controllablePID = controllablePID
-        self.count = count
-    }
+    /// Processes that can be quit to release it; empty for macOS itself.
+    let targets: [ProcessTarget]
 }
 
 struct ChildLabel: Equatable, Sendable {
@@ -108,6 +88,7 @@ struct WorkerTickOutput: Sendable {
     struct FullPayload: Sendable {
         let snapshot: TelemetrySnapshot
         let sparkline: [PowerTimelinePoint]
+        let peakWatts: Double
         let consumers: [HistoricalAppConsumer]
         let energySplit: EnergySplit
         let spikes: [RecordedSpike]
@@ -132,6 +113,7 @@ final class TelemetryWorker: @unchecked Sendable {
     private var sleepObservers: [NSObjectProtocol] = []
     private var tickCounter: Int = 0
     private var lastMemoryPressureAlertAt: Date?
+    private var lastSpikeAlertAt: [String: Date] = [:]
     private let onUpdate: @Sendable (WorkerTickOutput) -> Void
 
     init(
@@ -158,13 +140,19 @@ final class TelemetryWorker: @unchecked Sendable {
         controller.pausedLedger.allEntries()
     }
 
+    /// Work the user is waiting for. The queue is low priority so background sampling stays out of the way,
+    /// but a busy Mac is exactly when someone opens Damper, and then the answer cannot wait in line.
+    private func now(_ work: @escaping @Sendable () -> Void) {
+        queue.async(qos: .userInitiated, flags: .enforceQoS, execute: work)
+    }
+
     func updateConfig(_ mutate: (inout WorkerConfig) -> Void, reschedule: Bool = false, triggerImmediateFull: Bool = false) {
         configLock.lock()
         mutate(&config)
         let cfg = config
         configLock.unlock()
 
-        queue.async { [weak self] in
+        let apply: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.spikeDetector.policy = cfg.spikePolicy
             if reschedule {
@@ -175,6 +163,7 @@ final class TelemetryWorker: @unchecked Sendable {
                 self.performTickOnQueue(forceFullUI: true)
             }
         }
+        if triggerImmediateFull { now(apply) } else { queue.async(execute: apply) }
     }
 
     func start() {
@@ -197,6 +186,7 @@ final class TelemetryWorker: @unchecked Sendable {
         let cfg = snapshotConfig()
         queue.async { [weak self] in
             guard let self else { return }
+            try? self.historyStore?.closeAbandonedSpikes()
             self.scheduleTimerOnQueue(interval: cfg.backgroundIntervalSeconds)
             Thread.sleep(forTimeInterval: 0.4)
             // Populate full payload once at launch so the very first popover click opens with live data.
@@ -217,7 +207,7 @@ final class TelemetryWorker: @unchecked Sendable {
     }
 
     func queryHistory(range: HistoryRange, completion: @escaping @Sendable ([HistoricalAppConsumer], EnergySplit, [RecordedSpike]) -> Void) {
-        queue.async { [weak self] in
+        now { [weak self] in
             autoreleasepool {
                 guard let self else { return }
                 let now = Date()
@@ -230,7 +220,7 @@ final class TelemetryWorker: @unchecked Sendable {
     }
 
     func inspect(pid: pid_t, completion: @escaping @Sendable (ProcessInspection?) -> Void) {
-        queue.async { [weak self] in
+        now { [weak self] in
             autoreleasepool {
                 guard let self else { return }
                 let info = try? self.controller.inspect(pid: pid)
@@ -239,28 +229,15 @@ final class TelemetryWorker: @unchecked Sendable {
         }
     }
 
-    func performAction(
-        _ kind: ProcessActionKind,
-        pid: pid_t,
-        confirmForce: Bool = false,
+    func perform(
+        _ action: @escaping @Sendable (ProcessController) throws -> ProcessActionResult,
         completion: @escaping @Sendable (Result<ProcessActionResult, Error>, [PausedProcessLedger.Entry]) -> Void
     ) {
-        queue.async { [weak self] in
+        now { [weak self] in
             autoreleasepool {
                 guard let self else { return }
-                let result: Result<ProcessActionResult, Error>
-                do {
-                    switch kind {
-                    case .pause: result = .success(try self.controller.pause(pid: pid))
-                    case .resume: result = .success(try self.controller.resume(pid: pid))
-                    case .quit: result = .success(try self.controller.quit(pid: pid))
-                    case .forceKill: result = .success(try self.controller.forceKill(pid: pid, confirmForce: confirmForce))
-                    }
-                } catch {
-                    result = .failure(error)
-                }
-                let paused = self.controller.pausedLedger.allEntries()
-                completion(result, paused)
+                let result = Result { try action(self.controller) }
+                completion(result, self.controller.pausedLedger.allEntries())
                 if case .success = result {
                     Thread.sleep(forTimeInterval: 0.25)
                     self.performTickOnQueue(forceFullUI: true)
@@ -270,7 +247,7 @@ final class TelemetryWorker: @unchecked Sendable {
     }
 
     func resumeAllPaused(completion: @escaping @Sendable (Int, [PausedProcessLedger.Entry]) -> Void) {
-        queue.async { [weak self] in
+        now { [weak self] in
             autoreleasepool {
                 guard let self else { return }
                 let results = self.controller.resumeAllPaused()
@@ -282,7 +259,7 @@ final class TelemetryWorker: @unchecked Sendable {
     }
 
     func restartSafeService(id: String, completion: @escaping @Sendable (Bool, String) -> Void) {
-        queue.async { [weak self] in
+        now { [weak self] in
             autoreleasepool {
                 guard let self else { return }
                 let result = self.engine.helperClient.restartSafeService(id: id)
@@ -321,7 +298,8 @@ final class TelemetryWorker: @unchecked Sendable {
         let t = DispatchSource.makeTimerSource(queue: queue)
         let clamped = max(1.5, interval)
         t.schedule(deadline: .now() + clamped, repeating: clamped, leeway: .milliseconds(250))
-        t.setEventHandler { [weak self] in
+        let visible = snapshotConfig().panelVisible
+        t.setEventHandler(qos: visible ? .userInitiated : .utility, flags: visible ? .enforceQoS : []) { [weak self] in
             self?.performTickOnQueue(forceFullUI: false)
         }
         t.resume()
@@ -345,8 +323,14 @@ final class TelemetryWorker: @unchecked Sendable {
             }
 
             let alertsPaused = cfg.alertsPausedUntil.map { $0 > Date() } ?? false
-            if cfg.alertsEnabled && !alertsPaused, case .started(let spike) = transition {
-                Self.sendSpikeNotification(spike)
+            // The setting is about battery drain, so nothing is sent while plugged in (it still goes to
+            // History), and the same app is not announced again within 15 minutes.
+            if cfg.alertsEnabled && !alertsPaused && snap.battery.isOnBattery, case .started(let spike) = transition {
+                let last = lastSpikeAlertAt[spike.culpritName] ?? .distantPast
+                if snap.timestamp.timeIntervalSince(last) >= 900 {
+                    lastSpikeAlertAt[spike.culpritName] = snap.timestamp
+                    Self.sendSpikeNotification(spike)
+                }
             }
             if cfg.memoryPressureAlertsEnabled && !alertsPaused
                 && (snap.memory.pressureLevel == .warning || snap.memory.pressureLevel == .critical) {
@@ -391,6 +375,7 @@ final class TelemetryWorker: @unchecked Sendable {
                 full = WorkerTickOutput.FullPayload(
                     snapshot: snap,
                     sparkline: sparkline,
+                    peakWatts: (try? historyStore?.peakWatts(since: now.addingTimeInterval(-3600))) ?? 0,
                     consumers: consumers,
                     energySplit: split,
                     spikes: spikes,
@@ -413,80 +398,62 @@ final class TelemetryWorker: @unchecked Sendable {
         }
     }
 
-    private static func resolveSleepBlockers(
+    static func resolveSleepBlockers(
         assertions: [PowerAssertionInfo],
         processes: [ProcessMetrics]
     ) -> [ResolvedSleepBlocker] {
-        let ownUID = getuid()
-        let byPID = Dictionary(uniqueKeysWithValues: processes.map { ($0.pid, $0) })
-
-        struct BlockerKey: Hashable {
-            let holderPID: pid_t
-            let attributedPID: pid_t?
-            let assertionType: String
-        }
-
-        var order: [BlockerKey] = []
-        var grouped: [BlockerKey: ResolvedSleepBlocker] = [:]
+        let byPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        var order: [String] = []
+        var rows: [String: ResolvedSleepBlocker] = [:]
 
         for a in assertions {
-            let key = BlockerKey(holderPID: a.holderPID, attributedPID: a.attributedPID, assertionType: a.assertionType)
-            if let existing = grouped[key] {
-                grouped[key] = ResolvedSleepBlocker(
-                    id: existing.id,
-                    holderPID: existing.holderPID,
-                    holderName: existing.holderName,
-                    attributedPID: existing.attributedPID,
-                    attributedName: existing.attributedName,
-                    assertionType: existing.assertionType,
-                    assertionName: existing.assertionName,
-                    controllablePID: existing.controllablePID,
-                    count: existing.count + 1
-                )
-                continue
+            let owner = byPID[a.effectivePID]
+            let title: String
+            if let owner {
+                title = AppGrouper.enclosingAppBundlePath(from: owner.executablePath)
+                    .map { AppGrouper.friendlyDisplayName(for: AppGrouper.appDisplayName(fromBundlePath: $0)) }
+                    ?? ProcessLabel.title(for: owner)
+            } else {
+                title = a.attributedPID.map { "PID \($0)" } ?? (a.holderName.isEmpty ? "PID \(a.holderPID)" : a.holderName)
             }
+            let effect = effectText(a.assertionType)
+            let reason = reasonText(a)
+            let id = "\(title)|\(effect)|\(reason ?? "")"
 
-            var attrName: String? = nil
-            var controllable: pid_t? = nil
-
-            if let apid = a.attributedPID {
-                if let p = byPID[apid] {
-                    if let bp = AppGrouper.enclosingAppBundlePath(from: p.executablePath) {
-                        attrName = AppGrouper.appDisplayName(fromBundlePath: bp)
-                    } else {
-                        attrName = AppGrouper.friendlyDisplayName(for: p.name)
-                    }
-                    if p.uid == ownUID && !AppGrouper.isProtectedProcess(name: p.name, pid: p.pid) {
-                        controllable = p.pid
-                    }
-                } else {
-                    attrName = "PID \(apid)"
-                }
-            } else if let p = byPID[a.holderPID], p.uid == ownUID, !AppGrouper.isProtectedProcess(name: p.name, pid: p.pid) {
-                controllable = p.pid
+            var targets = rows[id]?.targets ?? []
+            if let owner, owner.uid == getuid(), !AppGrouper.isProtectedProcess(name: owner.name, pid: owner.pid) {
+                let target = ProcessTarget(pid: owner.pid, startAbstime: owner.startAbstime)
+                if !targets.contains(target) { targets.append(target) }
             }
-
-            order.append(key)
-            grouped[key] = ResolvedSleepBlocker(
-                id: "\(a.holderPID)-\(a.attributedPID ?? 0)-\(a.assertionType)",
-                holderPID: a.holderPID,
-                holderName: a.holderName.isEmpty ? "PID \(a.holderPID)" : a.holderName,
-                attributedPID: a.attributedPID,
-                attributedName: attrName,
-                assertionType: a.assertionType,
-                assertionName: a.assertionName,
-                controllablePID: controllable,
-                count: 1
+            if rows[id] == nil { order.append(id) }
+            rows[id] = ResolvedSleepBlocker(
+                id: id, title: title, effect: effect, reason: reason,
+                technicalDetail: "\(a.assertionType) · \(a.assertionName) · held by \(a.holderName)",
+                count: (rows[id]?.count ?? 0) + 1, targets: targets
             )
         }
+        return order.compactMap { rows[$0] }
+    }
 
-        return order.compactMap { grouped[$0] }
+    private static func effectText(_ type: String) -> String {
+        if type.contains("Display") { return "Keeps the screen on" }
+        if type == "PreventSystemSleep" { return "Blocks all sleep" }
+        return "Keeps the Mac awake"
+    }
+
+    private static func reasonText(_ a: PowerAssertionInfo) -> String? {
+        if a.holderName == "coreaudiod" { return "audio is open" }
+        if a.holderName == "caffeinate" { return nil }
+        // runningboardd writes "app<bundle.id>:Reason".
+        let name = a.assertionName.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? a.assertionName
+        let technical = name.hasPrefix("com.") || !name.contains(where: \.isLetter) || name.count > 40
+        return technical || name == "Electron" || name == a.holderName ? nil : name
     }
 
     private static func sendSpikeNotification(_ spike: ActiveSpikeState) {
         guard Bundle.main.bundleIdentifier != nil else { return }
-        let title = "High battery drain detected"
-        let body = "\(spike.culpritName) · peak \(String(format: "%.1f W", spike.peakWatts)) — \(spike.reason)"
+        let title = "High battery drain"
+        let body = spike.reason
         let reqID = "damper.spike.\(Int(spike.startedAt.timeIntervalSince1970))"
 
         let post: @Sendable () -> Void = {
@@ -559,7 +526,8 @@ final class DamperMonitorModel {
     var isOnBattery: Bool = false
     var batteryPercent: Int = 0
     var activeSpike: ActiveSpikeState?
-    var pausedCount: Int = 0
+    /// Apps, not processes: pausing one app may stop dozens of processes.
+    var pausedCount: Int { Set(pausedEntries.map(\.displayName)).count }
     var alertsPausedUntil: Date?
 
     // Optional SMAppService privileged helper state
@@ -573,6 +541,7 @@ final class DamperMonitorModel {
     var historyRange: HistoryRange = .oneHour
     var snapshot: TelemetrySnapshot?
     var sparklinePoints: [PowerTimelinePoint] = []
+    var sparklinePeakWatts: Double = 0
     var historicalConsumers: [HistoricalAppConsumer] = []
     var energySplit: EnergySplit = .empty
     var recentSpikes: [RecordedSpike] = []
@@ -581,7 +550,8 @@ final class DamperMonitorModel {
 
     var expandedGroupID: String?
     var expandedInspection: ProcessInspection?
-    var pendingForceKillPID: pid_t?
+    /// Quit and Force Quit need a second click; this is the button waiting for it.
+    var pendingConfirmation: String?
     var banner: ActionBanner?
 
     var onMenuBarUpdate: (() -> Void)?
@@ -590,7 +560,7 @@ final class DamperMonitorModel {
     private var isPanelVisible: Bool = false
     private let isCheckMode: Bool
     private var bannerDismissTask: Task<Void, Never>?
-    private var forceKillResetTask: Task<Void, Never>?
+    private var confirmationResetTask: Task<Void, Never>?
     private var frozenGroupOrder: [String] = []
     private var frozenOrderTab: PopoverTab?
     @ObservationIgnored private var childLabels: [pid_t: ChildLabel] = [:]
@@ -618,7 +588,6 @@ final class DamperMonitorModel {
             }
             self.worker = w
             self.pausedEntries = w.currentPausedEntries()
-            self.pausedCount = pausedEntries.count
         }
     }
 
@@ -698,9 +667,7 @@ final class DamperMonitorModel {
     func clearExpandedSelection() {
         expandedGroupID = nil
         expandedInspection = nil
-        pendingForceKillPID = nil
-        forceKillResetTask?.cancel()
-        forceKillResetTask = nil
+        cancelConfirmation()
         frozenGroupOrder = []
         frozenOrderTab = nil
         childLabels = [:]
@@ -792,8 +759,7 @@ final class DamperMonitorModel {
     }
 
     func toggleExpand(group: AppEnergyGroup) {
-        pendingForceKillPID = nil
-        forceKillResetTask?.cancel()
+        cancelConfirmation()
         if expandedGroupID == group.id {
             clearExpandedSelection()
             return
@@ -833,34 +799,49 @@ final class DamperMonitorModel {
 
     // MARK: - Safe Process Actions
 
-    func pauseProcess(pid: pid_t) {
-        runAction(.pause, pid: pid)
+    func pause(_ group: AppEnergyGroup) {
+        let name = group.displayName, targets = group.pauseTargets
+        run { try $0.pauseApp(name: name, targets: targets) }
     }
 
-    func resumeProcess(pid: pid_t) {
-        runAction(.resume, pid: pid)
+    func resume(_ group: AppEnergyGroup) {
+        let name = group.displayName, pids = Set(group.children.map(\.pid))
+        run { $0.resumeApp(name: name, pids: pids) }
     }
 
-    func quitProcess(pid: pid_t) {
-        pendingForceKillPID = nil
-        runAction(.quit, pid: pid)
+    func quit(_ group: AppEnergyGroup) {
+        quit([group.primaryTarget], name: group.displayName)
     }
 
-    func requestForceKill(pid: pid_t) {
-        forceKillResetTask?.cancel()
-        if pendingForceKillPID == pid {
-            pendingForceKillPID = nil
-            runAction(.forceKill, pid: pid, confirmForce: true)
-        } else {
-            pendingForceKillPID = pid
-            forceKillResetTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(5))
-                guard !Task.isCancelled else { return }
-                if self?.pendingForceKillPID == pid {
-                    self?.pendingForceKillPID = nil
-                }
-            }
+    func forceQuit(_ group: AppEnergyGroup) {
+        let target = group.primaryTarget
+        run { try $0.forceKill(pid: target.pid, startAbstime: target.startAbstime, confirmForce: true) }
+    }
+
+    func quit(_ targets: [ProcessTarget], name: String) {
+        run { try $0.quitAll(name: name, targets: targets) }
+    }
+
+    /// First click arms the button, the second one within 5 s acts.
+    func confirm(_ key: String, then action: () -> Void) {
+        if pendingConfirmation == key {
+            cancelConfirmation()
+            action()
+            return
         }
+        confirmationResetTask?.cancel()
+        pendingConfirmation = key
+        confirmationResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.pendingConfirmation = nil
+        }
+    }
+
+    private func cancelConfirmation() {
+        pendingConfirmation = nil
+        confirmationResetTask?.cancel()
+        confirmationResetTask = nil
     }
 
     func resumeAllPaused() {
@@ -868,7 +849,6 @@ final class DamperMonitorModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.pausedEntries = entries
-                self.pausedCount = entries.count
                 if count > 0 {
                     self.showBanner("Resumed \(count) paused process\(count == 1 ? "" : "es").", isWarning: false, isError: false)
                 }
@@ -888,13 +868,12 @@ final class DamperMonitorModel {
         syncPolicyFromSettings()
     }
 
-    private func runAction(_ kind: ProcessActionKind, pid: pid_t, confirmForce: Bool = false) {
+    private func run(_ action: @escaping @Sendable (ProcessController) throws -> ProcessActionResult) {
         guard !isCheckMode else { return }
-        worker?.performAction(kind, pid: pid, confirmForce: confirmForce) { [weak self] result, entries in
+        worker?.perform(action) { [weak self] result, entries in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.pausedEntries = entries
-                self.pausedCount = entries.count
                 switch result {
                 case .success(let res):
                     if let warn = res.warning {
@@ -920,11 +899,11 @@ final class DamperMonitorModel {
         helperActive = out.helperActive
         activeSpike = out.activeSpike
         pausedEntries = out.pausedEntries
-        pausedCount = out.pausedEntries.count
 
         if let full = out.fullPayload {
             snapshot = full.snapshot
             sparklinePoints = full.sparkline
+            sparklinePeakWatts = full.peakWatts
             historicalConsumers = full.consumers
             energySplit = full.energySplit
             recentSpikes = full.spikes
@@ -1107,26 +1086,14 @@ final class DamperMonitorModel {
                 systemWatts: w,
                 gpuWatts: w * 0.14,
                 isCharging: false,
-                thermalState: "Nominal"
+                thermalState: "Nominal",
+                onBattery: true
             )
         }
 
-        self.sleepBlockers = [
-            ResolvedSleepBlocker(
-                id: "1", holderPID: 61031, holderName: "coreaudiod",
-                attributedPID: 96950, attributedName: "Claude",
-                assertionType: "PreventUserIdleSystemSleep",
-                assertionName: "BuiltInSpeakerDevice audio context",
-                controllablePID: 96950
-            ),
-            ResolvedSleepBlocker(
-                id: "2", holderPID: 498, holderName: "runningboardd",
-                attributedPID: 1583, attributedName: "Blip",
-                assertionType: "PreventUserIdleSystemSleep",
-                assertionName: "File Coordination Claim",
-                controllablePID: 1583
-            ),
-        ]
+        self.sparklinePeakWatts = 33.8
+
+        self.sleepBlockers = TelemetryWorker.resolveSleepBlockers(assertions: assertions, processes: allProcs)
 
         self.recentSpikes = [
             RecordedSpike(
@@ -1135,7 +1102,7 @@ final class DamperMonitorModel {
                 endedAt: now.addingTimeInterval(-1180),
                 peakWatts: 31.2, avgWatts: 25.4, peakScore: 84.0,
                 culpritName: "Claude", culpritGroupID: "bundle:/Applications/Claude.app",
-                reason: "High draw (31.2 W) led by Claude",
+                reason: "High draw (31.2 W), led by Claude",
                 isResolved: true
             ),
         ]

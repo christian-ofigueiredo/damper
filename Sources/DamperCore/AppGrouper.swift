@@ -27,6 +27,21 @@ public struct AppEnergyGroup: Sendable, Codable {
     /// True when part of `cpuWatts` is estimated from CPU time (system processes, without root).
     public var wattsEstimated: Bool = false
     public let children: [ProcessMetrics]
+
+    public var primaryTarget: ProcessTarget {
+        ProcessTarget(pid: primaryPID, startAbstime: children.first { $0.pid == primaryPID }?.startAbstime ?? 0)
+    }
+
+    /// Main process first, so an app stops asking its helpers for work before they stop.
+    public var pauseTargets: [ProcessTarget] {
+        let rest = children.filter { $0.pid != primaryPID && !AppGrouper.isProtectedProcess(name: $0.name, pid: $0.pid) }
+        return [primaryTarget] + rest.map { ProcessTarget(pid: $0.pid, startAbstime: $0.startAbstime) }
+    }
+
+    public var canPause: Bool { !children.contains { AppGrouper.freezesDesktopWhenPaused($0.name) } }
+
+    /// False for unrelated processes that only share a name (`node`, `Python`): there is no single one to quit.
+    public var hasMainProcess: Bool { processCount == 1 || bundlePath != nil }
 }
 
 public enum AppGrouper {
@@ -51,6 +66,18 @@ public enum AppGrouper {
         "logd",
         "fseventsd",
     ]
+
+    /// Parts of the user's own session. They may be quit (macOS starts them again at once), but a paused
+    /// one leaves the desktop, the clipboard or every permission prompt hanging.
+    private static let desktopProcessNames: Set<String> = [
+        "Dock", "Finder", "SystemUIServer", "ControlCenter", "WindowManager", "NotificationCenter",
+        "pboard", "tccd", "secd", "lsd", "usernoted", "universalaccessd", "coreauthd", "talagent",
+        "TextInputMenuAgent", "AXVisualSupportAgent",
+    ]
+
+    public static func freezesDesktopWhenPaused(_ name: String) -> Bool {
+        desktopProcessNames.contains(name)
+    }
 
     /// Terminal hosts whose child CLI processes should NOT be rolled up into the terminal app.
     private static let shellHostBundleNames: Set<String> = [

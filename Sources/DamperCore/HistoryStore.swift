@@ -14,6 +14,8 @@ public struct PowerTimelinePoint: Sendable, Codable {
     public let memoryCompressedGB: Double
     public let swapUsedGB: Double
     public let memoryPressure: String
+    /// Running on the battery, as opposed to plugged in (charging or not).
+    public let onBattery: Bool
 
     public init(
         timestamp: Date,
@@ -27,7 +29,8 @@ public struct PowerTimelinePoint: Sendable, Codable {
         memoryTotalGB: Double = 0,
         memoryCompressedGB: Double = 0,
         swapUsedGB: Double = 0,
-        memoryPressure: String = "Normal"
+        memoryPressure: String = "Normal",
+        onBattery: Bool = false
     ) {
         self.timestamp = timestamp
         self.batteryPercent = batteryPercent
@@ -41,6 +44,7 @@ public struct PowerTimelinePoint: Sendable, Codable {
         self.memoryCompressedGB = memoryCompressedGB
         self.swapUsedGB = swapUsedGB
         self.memoryPressure = memoryPressure
+        self.onBattery = onBattery
     }
 }
 
@@ -575,6 +579,7 @@ public final class HistoryStore: @unchecked Sendable {
         peakScore: Double,
         culpritName: String,
         culpritGroupID: String,
+        reason: String,
         resolved: Bool
     ) throws {
         lock.lock()
@@ -584,7 +589,7 @@ public final class HistoryStore: @unchecked Sendable {
         let sql = """
             UPDATE spikes
             SET ended_at = ?, peak_watts = ?, avg_watts = ?, peak_score = ?,
-                culprit_name = ?, culprit_group_id = ?, resolved = ?
+                culprit_name = ?, culprit_group_id = ?, reason = ?, resolved = ?
             WHERE id = ?;
             """
         var stmt: OpaquePointer?
@@ -603,12 +608,25 @@ public final class HistoryStore: @unchecked Sendable {
         sqlite3_bind_double(stmt, 4, peakScore)
         sqlite3_bind_text(stmt, 5, culpritName, -1, Self.transient)
         sqlite3_bind_text(stmt, 6, culpritGroupID, -1, Self.transient)
-        sqlite3_bind_int(stmt, 7, resolved ? 1 : 0)
-        sqlite3_bind_int64(stmt, 8, id)
+        sqlite3_bind_text(stmt, 7, reason, -1, Self.transient)
+        sqlite3_bind_int(stmt, 8, resolved ? 1 : 0)
+        sqlite3_bind_int64(stmt, 9, id)
 
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw HistoryStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
         }
+    }
+
+    /// Events a previous run left open (it quit or crashed meanwhile) are not going on any more. When they
+    /// ended is unknown, so no end is made up: they stay resolved without one.
+    public func closeAbandonedSpikes() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("UPDATE spikes SET resolved = 1 WHERE resolved = 0;")
+    }
+
+    public func peakWatts(since: Date) throws -> Double {
+        try periodSummary(since: since).peakWatts
     }
 
     public func recordSleepEvent(_ event: SleepDrainEvent) throws {
@@ -677,7 +695,8 @@ public final class HistoryStore: @unchecked Sendable {
 
         let sql = """
             SELECT ts, battery_pct, battery_watts, total_watts, gpu_watts, is_charging, thermal_state,
-                   memory_used_gb, memory_total_gb, memory_compressed_gb, swap_used_gb, memory_pressure
+                   memory_used_gb, memory_total_gb, memory_compressed_gb, swap_used_gb, memory_pressure,
+                   external_connected
             FROM samples
             WHERE ts >= ?
             ORDER BY ts ASC;
@@ -716,7 +735,8 @@ public final class HistoryStore: @unchecked Sendable {
                 memoryTotalGB: memTotal,
                 memoryCompressedGB: memComp,
                 swapUsedGB: swapUsed,
-                memoryPressure: memPress
+                memoryPressure: memPress,
+                onBattery: sqlite3_column_int(stmt, 12) == 0
             ))
         }
 
@@ -745,7 +765,8 @@ public final class HistoryStore: @unchecked Sendable {
                 memoryTotalGB: slice.map(\.memoryTotalGB).max() ?? 0,
                 memoryCompressedGB: slice.reduce(0) { $0 + $1.memoryCompressedGB } / count,
                 swapUsedGB: slice.reduce(0) { $0 + $1.swapUsedGB } / count,
-                memoryPressure: mid.memoryPressure
+                memoryPressure: mid.memoryPressure,
+                onBattery: mid.onBattery
             ))
         }
         return out
