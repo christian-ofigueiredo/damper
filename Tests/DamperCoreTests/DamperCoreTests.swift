@@ -1,6 +1,7 @@
 @testable import DamperCore
 import Darwin
 import Foundation
+import SQLite3
 import Testing
 
 @Suite("DamperCore Tests")
@@ -122,9 +123,7 @@ struct DamperCoreTests {
 
         let groups = AppGrouper.group(
             processes: [claudeDesktop, disclaimer, nestedClaudeA, terminal, ffmpeg, coreaudio],
-            assertions: [assertion],
-            totalDischargeWatts: 20.0
-        )
+            assertions: [assertion])
 
         // Claude desktop + disclaimer + nested claude.app must unify into ONE Claude group!
         let claudeGroup = groups.first { $0.displayName == "Claude" }
@@ -526,7 +525,7 @@ struct DamperCoreTests {
             fromSystemFallback: false
         )
 
-        let groups = AppGrouper.group(processes: [webkit, logi], assertions: [], totalDischargeWatts: 22.0)
+        let groups = AppGrouper.group(processes: [webkit, logi], assertions: [])
         #expect(groups.contains { $0.displayName == "WebKit Content" })
         let logiGroup = groups.first { $0.displayName.contains("Logi") }
         #expect(logiGroup != nil)
@@ -711,9 +710,136 @@ struct DamperCoreTests {
             fromSystemFallback: false
         )
 
-        let groups = AppGrouper.group(processes: [mainApp, helperRenderer], assertions: [], totalDischargeWatts: 18.0)
+        let groups = AppGrouper.group(processes: [mainApp, helperRenderer], assertions: [])
         #expect(groups.count == 1)
         #expect(groups[0].displayName == "Spotify")
         #expect(groups[0].primaryPID == 5000)
+    }
+
+    // MARK: - Measured watts per app
+
+    private func process(
+        _ pid: pid_t, _ name: String, uid: uid_t = getuid(), path: String? = nil, ppid: pid_t = 1,
+        cpu: Double = 0, cpuWatts: Double = 0
+    ) -> ProcessMetrics {
+        ProcessMetrics(
+            pid: pid, ppid: ppid, uid: uid, name: name, executablePath: path ?? "/usr/local/bin/\(name)",
+            cpuPercent: cpu, gpuPercent: 0, idleWakeupsPerSec: 0, interruptWakeupsPerSec: 0,
+            diskReadBytesPerSec: 0, diskWriteBytesPerSec: 0, physicalFootprintBytes: 1,
+            fromSystemFallback: uid != getuid(), cpuWatts: cpuWatts
+        )
+    }
+
+    @Test("App watts are the energy counted for its processes, not a share of the whole machine")
+    func appWattsAreMeasured() {
+        let measured = ProcessPower.assign(
+            to: [process(10, "builder", cpu: 100, cpuWatts: 3.0), process(11, "WindowServer", uid: 88, cpu: 50)],
+            gpuUsage: [
+                10: GPUProcessUsage(pid: 10, creatorName: "builder", gpuPercent: 30, deltaGPUTimeNs: 300),
+                11: GPUProcessUsage(pid: 11, creatorName: "WindowServer", gpuPercent: 10, deltaGPUTimeNs: 100),
+            ],
+            gpuWatts: 8, energyCounterAvailable: true, rate: CPUEnergyRate()
+        )
+        let groups = AppGrouper.group(processes: measured, assertions: [])
+        // 3 W counted by the kernel + 3/4 of the 8 W GPU.
+        #expect(groups.map(\.displayName) == ["builder", "WindowServer"])
+        #expect(abs(groups[0].estimatedWatts - 9.0) < 0.001)
+        #expect(groups[0].wattsEstimated == false)
+        // Half a core at 2 J per CPU-second + 1/4 of the GPU.
+        #expect(abs(groups[1].estimatedWatts - 3.0) < 0.001)
+        #expect(groups[1].wattsEstimated)
+    }
+
+    @Test("Without a kernel energy counter every process is estimated and marked so")
+    func wattsWithoutEnergyCounter() {
+        let out = ProcessPower.assign(to: [process(10, "builder", cpu: 100)], gpuUsage: [:], gpuWatts: 0,
+                                      energyCounterAvailable: false, rate: CPUEnergyRate())
+        #expect(abs(out[0].cpuWatts - 2.0) < 0.001)
+        #expect(out[0].wattsEstimated)
+    }
+
+    @Test("The CPU energy rate follows real readings and ignores tiny or absurd ones")
+    func cpuEnergyRateLearning() {
+        var rate = CPUEnergyRate()
+        rate.learn(joules: 100, cpuSeconds: 0.001)
+        rate.learn(joules: 0, cpuSeconds: 5)
+        #expect(rate.joulesPerCPUSecond == 2.0)
+        for _ in 0..<40 { rate.learn(joules: 8, cpuSeconds: 2) }
+        #expect(abs(rate.joulesPerCPUSecond - 4.0) < 0.01)
+        for _ in 0..<40 { rate.learn(joules: 1000, cpuSeconds: 1) }
+        #expect(rate.joulesPerCPUSecond <= 8.0)
+    }
+
+    @Test("System CPU % is the difference of accumulated CPU time, and a reused PID starts from zero")
+    func systemSamplerRates() {
+        let old = SystemProcessSampler.parse("""
+              493     1    88 913:45.98 347280 /System/Library/SkyLight.framework/Resources/WindowServer
+              700     1     0   0:10.00   1000 /usr/libexec/old daemon
+            """)
+        let new = SystemProcessSampler.parse("""
+              493     1    88 913:50.98 347280 /System/Library/SkyLight.framework/Resources/WindowServer
+              700     1     0   0:12.00   1000 /usr/libexec/other
+            """)
+        #expect(old[700]?.executablePath == "/usr/libexec/old daemon")
+        #expect(SystemProcessSampler.parseCPUTime("1296:22,15") == 77782.15)
+        let rates = Dictionary(uniqueKeysWithValues: SystemProcessSampler.rates(from: old, to: new, elapsedSeconds: 10).map { ($0.pid, $0.cpuPercent) })
+        #expect(abs((rates[493] ?? 0) - 50) < 0.001)
+        #expect(rates[700] == 0)
+    }
+
+    @Test("Script names come from the arguments without ever showing options or inline code")
+    func scriptNames() {
+        #expect(ProcessLabel.scriptName(in: ["node", "--max-old-space-size=4096", "/x/.bin/dj-claude-mcp"]) == "dj-claude-mcp")
+        #expect(ProcessLabel.scriptName(in: ["python3", "-I", "tool.py", "--token", "abc"]) == "tool.py")
+        #expect(ProcessLabel.scriptName(in: ["bash", "-c", "curl -H secret"]) == nil)
+        #expect(ProcessLabel.scriptName(in: ["zsh"]) == nil)
+        #expect(ProcessLabel.isInterpreter("python3.14"))
+        #expect(!ProcessLabel.isInterpreter("Claude"))
+    }
+
+    @Test("A history from an older version keeps its rows but never mixes their watts with measured ones")
+    func historyMigrationKeepsMethodsApart() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("damper-mig-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("history.sqlite")
+        let base = Date().addingTimeInterval(-600)
+
+        // An older row: same table, watts from the old method.
+        do {
+            let store = try HistoryStore(url: url)
+            try store.record(snapshot: makeSyntheticSnapshot(at: base, dt: 60, appName: "OldApp", appWatts: 18))
+            var db: OpaquePointer?
+            #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "UPDATE app_samples SET watts_measured = 0; ALTER TABLE samples DROP COLUMN apps_watts; ALTER TABLE app_samples DROP COLUMN watts_measured;", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(db)
+        }
+
+        let store = try HistoryStore(url: url)
+        try store.record(snapshot: makeSyntheticSnapshot(at: base.addingTimeInterval(60), dt: 60, batteryWatts: -20, appName: "NewApp", appWatts: 5))
+
+        let since = base.addingTimeInterval(-60)
+        #expect(try store.topConsumers(since: since).map(\.displayName) == ["NewApp"])
+        #expect(try store.topConsumers(since: since, sortBy: "memory").count == 2)
+        #expect(try store.periodSummary(since: since).sampleCount == 2)
+        let split = try store.energySplit(since: since)
+        #expect(abs(split.appsWattHours - 5.0 / 60) < 0.0001)
+        #expect(abs(split.baseWattHours - 15.0 / 60) < 0.0001)
+        #expect(abs((split.measuredSince ?? .distantPast).timeIntervalSince(base) - 60) < 0.01)
+    }
+
+    @Test("Live: app watts never reach the whole machine's, and this busy process is seen", .timeLimit(.minutes(1)))
+    func liveWatts() {
+        let engine = SystemSnapshotEngine()
+        let end = Date().addingTimeInterval(1.0)
+        var x = 1.0
+        while Date() < end { x = (x * 1.0000001).truncatingRemainder(dividingBy: 1000) }
+        let snap = engine.sample(systemVisibility: .always)
+        #expect(x > 0)
+        let me = snap.rawProcesses.first { $0.pid == getpid() }
+        #expect((me?.cpuPercent ?? 0) > 50)
+        #expect((me?.cpuWatts ?? 0) > 0.1)
+        #expect((me?.cpuWatts ?? 0) < 15)
+        #expect(snap.groups.contains { $0.isSystem })
+        #expect(snap.baseWatts >= 0)
     }
 }

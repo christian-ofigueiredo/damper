@@ -1,12 +1,14 @@
 import Foundation
 
 public enum SystemVisibilityPolicy: String, Sendable, Codable {
-    /// Pure rootless native APIs only (lowest CPU: ~0.35% at 5 s interval).
+    /// User processes only.
     case never
-    /// Always merge `/bin/ps` fallback for non-user UIDs (popover open / interactive CLI).
+    /// System processes re-read on every sample (popover open, one-off CLI and MCP calls).
     case always
-    /// Run `/bin/ps` fallback only when total system Watts spike while user-app activity is low.
-    case adaptive
+    /// System processes re-read once a minute and carried in between (background history).
+    case periodic
+
+    var refreshAfter: Double { self == .always ? 1.5 : 60 }
 }
 
 public enum SystemTelemetrySource: String, Sendable, Codable {
@@ -33,6 +35,12 @@ public struct TelemetrySnapshot: Sendable, Codable {
     public let groups: [AppEnergyGroup]
     public let rawProcesses: [ProcessMetrics]
     public let assertions: [PowerAssertionInfo]
+
+    /// Power tied to a process: CPU energy plus its share of the GPU.
+    public var appsWatts: Double { groups.reduce(0) { $0 + $1.estimatedWatts } }
+    /// What is left of the whole machine: screens, memory, storage, radios, idle power, and
+    /// processes that started and ended between two samples. It belongs to no app.
+    public var baseWatts: Double { max(0, totalPowerWatts - appsWatts) }
 
     public init(
         timestamp: Date,
@@ -82,12 +90,14 @@ public struct SleepDrainEvent: Sendable, Codable {
 }
 
 /// Unified sampling coordinator combining Battery, AppleSMC, IOReport GPU, AGX per-PID GPU,
-/// IOPM assertions, libproc rusage, and on-demand `/bin/ps` system fallback.
+/// IOPM assertions, libproc rusage with per-process energy, and system processes.
 public final class SystemSnapshotEngine: @unchecked Sendable {
     private let ioReport = IOReportReader()
     private let smcReader = SMCReader()
     private let gpuReader = GPUUsageReader()
     private let procSampler = ProcessSampler()
+    private let systemSampler = SystemProcessSampler()
+    private var energyRate = CPUEnergyRate()
     public let helperClient: DamperHelperClient
 
     private let lock = NSLock()
@@ -95,6 +105,7 @@ public final class SystemSnapshotEngine: @unchecked Sendable {
 
     public init(helperClient: DamperHelperClient = DamperHelperClient()) {
         self.helperClient = helperClient
+        systemSampler.prime(pids: procSampler.sample().permissionDeniedPIDs)
     }
 
     /// Call before the Mac enters sleep to record battery baseline and avoid fake post-wake deltas.
@@ -131,13 +142,10 @@ public final class SystemSnapshotEngine: @unchecked Sendable {
     public func resetBaselines() {
         ioReport.reset()
         gpuReader.reset()
-        _ = procSampler.sample(gpuUsage: [:], includePSFallback: false)
+        systemSampler.prime(pids: procSampler.sample().permissionDeniedPIDs)
     }
 
-    public func sample(
-        systemVisibility: SystemVisibilityPolicy = .adaptive,
-        unexplainedWattsThreshold: Double = 16.0
-    ) -> TelemetrySnapshot {
+    public func sample(systemVisibility: SystemVisibilityPolicy = .periodic) -> TelemetrySnapshot {
         let t0 = DispatchTime.now().uptimeNanoseconds
 
         let battery = BatteryReader.read()
@@ -149,79 +157,34 @@ public final class SystemSnapshotEngine: @unchecked Sendable {
 
         let totalPowerW = Self.computeTotalPowerWatts(battery: battery, smc: smc, gpuWatts: soc.gpuWatts)
 
-        let ownUID = getuid()
-        // If the optional SMAppService privileged helper is enabled, sample all non-user UIDs natively
-        // (real wakeups/s and sub-2ms XPC, zero `/bin/ps` subprocesses!).
-        let helperProcesses: [ProcessMetrics]?
+        let batch = procSampler.sample()
+        var processes = batch.processes
+        var systemSource: SystemTelemetrySource = .none
         if systemVisibility != .never {
-            helperProcesses = helperClient.sampleSystemProcesses(excludingUID: ownUID, gpuUsage: gpuUsage)
-        } else {
-            helperProcesses = nil
-        }
-
-        let shouldForcePS = (systemVisibility == .always && helperProcesses == nil)
-        var batch = procSampler.sample(gpuUsage: gpuUsage, includePSFallback: shouldForcePS)
-        var systemSource: SystemTelemetrySource = shouldForcePS ? .psFallback : .none
-
-        if let helperProcesses {
-            let existingPIDs = Set(batch.processes.map(\.pid))
-            var merged = batch.processes
-            for p in helperProcesses where !existingPIDs.contains(p.pid) {
-                merged.append(p)
-            }
-            batch = ProcessSampleBatch(
-                elapsedSeconds: batch.elapsedSeconds,
-                processes: merged,
-                totalPIDsEnumerated: batch.totalPIDsEnumerated,
-                accessibleUserPIDs: batch.accessibleUserPIDs,
-                permissionDeniedPIDs: 0,
-                nativeSampleMs: batch.nativeSampleMs,
-                psFallbackMs: 0
-            )
-            systemSource = .privilegedHelper
-        } else if systemVisibility == .adaptive && systemSource == .none && totalPowerW >= unexplainedWattsThreshold {
-            // Adaptive fallback when helper is off: pull `/bin/ps` only if total Watts are high while user apps look quiet.
-            let userCPUSum = batch.processes.reduce(0.0) { $0 + $1.cpuPercent }
-            let userGPUSum = batch.processes.reduce(0.0) { $0 + $1.gpuPercent }
-            if userCPUSum < 25.0 && userGPUSum < 15.0 {
-                let sysRows = SystemProcessFallback.sampleNonUserProcesses(excludingUID: ownUID)
-                let existingPIDs = Set(batch.processes.map(\.pid))
-                var merged = batch.processes
-                for row in sysRows where !existingPIDs.contains(row.pid) {
-                    merged.append(ProcessMetrics(
-                        pid: row.pid,
-                        ppid: row.ppid,
-                        uid: row.uid,
-                        name: row.name,
-                        executablePath: row.executablePath,
-                        cpuPercent: row.cpuPercent,
-                        gpuPercent: gpuUsage[row.pid]?.gpuPercent ?? 0.0,
-                        idleWakeupsPerSec: 0,
-                        interruptWakeupsPerSec: 0,
-                        diskReadBytesPerSec: 0,
-                        diskWriteBytesPerSec: 0,
-                        physicalFootprintBytes: row.rssBytes,
-                        fromSystemFallback: true
-                    ))
-                }
-                batch = ProcessSampleBatch(
-                    elapsedSeconds: batch.elapsedSeconds,
-                    processes: merged,
-                    totalPIDsEnumerated: batch.totalPIDsEnumerated,
-                    accessibleUserPIDs: batch.accessibleUserPIDs,
-                    permissionDeniedPIDs: batch.permissionDeniedPIDs,
-                    nativeSampleMs: batch.nativeSampleMs,
-                    psFallbackMs: batch.psFallbackMs
-                )
-                systemSource = .psFallback
+            // With the optional helper, system processes come natively (real wakeups/s); otherwise from `ps`.
+            if let fromHelper = helperClient.sampleSystemProcesses(excludingUID: getuid(), gpuUsage: gpuUsage) {
+                let known = Set(processes.map(\.pid))
+                processes += fromHelper.filter { !known.contains($0.pid) }
+                systemSource = .privilegedHelper
+            } else {
+                let system = systemSampler.sample(pids: batch.permissionDeniedPIDs, refreshAfter: systemVisibility.refreshAfter)
+                processes += system
+                if !system.isEmpty { systemSource = .psFallback }
             }
         }
 
-        let groups = AppGrouper.group(
-            processes: batch.processes,
-            assertions: assertions,
-            totalDischargeWatts: totalPowerW
+        lock.lock()
+        energyRate.learn(joules: batch.cpuJoules, cpuSeconds: batch.cpuSeconds)
+        let rate = energyRate
+        lock.unlock()
+        processes = ProcessPower.assign(
+            to: processes,
+            gpuUsage: gpuUsage,
+            gpuWatts: soc.gpuWatts,
+            energyCounterAvailable: batch.energyCounterAvailable,
+            rate: rate
         )
+        let groups = AppGrouper.group(processes: processes, assertions: assertions)
 
         let t1 = DispatchTime.now().uptimeNanoseconds
         let durationMs = Double(t1 - t0) / 1e6
@@ -239,10 +202,10 @@ public final class SystemSnapshotEngine: @unchecked Sendable {
             systemSource: systemSource,
             totalPIDsEnumerated: batch.totalPIDsEnumerated,
             accessibleUserPIDs: batch.accessibleUserPIDs,
-            permissionDeniedPIDs: batch.permissionDeniedPIDs,
+            permissionDeniedPIDs: batch.permissionDeniedPIDs.count,
             sampleDurationMs: durationMs,
             groups: groups,
-            rawProcesses: batch.processes,
+            rawProcesses: processes,
             assertions: assertions
         )
     }

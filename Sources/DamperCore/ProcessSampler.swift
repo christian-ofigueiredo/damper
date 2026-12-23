@@ -8,7 +8,7 @@ public struct ProcessMetrics: Sendable, Codable {
     public let name: String
     public let executablePath: String
     public let cpuPercent: Double
-    public let gpuPercent: Double
+    public internal(set) var gpuPercent: Double
     public let idleWakeupsPerSec: Double
     public let interruptWakeupsPerSec: Double
     public let diskReadBytesPerSec: Double
@@ -16,6 +16,12 @@ public struct ProcessMetrics: Sendable, Codable {
     public let physicalFootprintBytes: UInt64
     /// True when metrics came from the `/bin/ps` system fallback rather than native `proc_pid_rusage`.
     public let fromSystemFallback: Bool
+    /// CPU power from the kernel's per-process energy counter, or an estimate (see `wattsEstimated`).
+    public internal(set) var cpuWatts: Double
+    /// Share of the measured GPU power, by GPU time.
+    public internal(set) var gpuWatts: Double
+    /// True when macOS gives no energy reading for this process, so `cpuWatts` comes from its CPU time.
+    public internal(set) var wattsEstimated: Bool
 
     public init(
         pid: pid_t,
@@ -30,7 +36,10 @@ public struct ProcessMetrics: Sendable, Codable {
         diskReadBytesPerSec: Double,
         diskWriteBytesPerSec: Double,
         physicalFootprintBytes: UInt64,
-        fromSystemFallback: Bool
+        fromSystemFallback: Bool,
+        cpuWatts: Double = 0,
+        gpuWatts: Double = 0,
+        wattsEstimated: Bool = false
     ) {
         self.pid = pid
         self.ppid = ppid
@@ -45,6 +54,9 @@ public struct ProcessMetrics: Sendable, Codable {
         self.diskWriteBytesPerSec = diskWriteBytesPerSec
         self.physicalFootprintBytes = physicalFootprintBytes
         self.fromSystemFallback = fromSystemFallback
+        self.cpuWatts = cpuWatts
+        self.gpuWatts = gpuWatts
+        self.wattsEstimated = wattsEstimated
     }
 }
 
@@ -53,9 +65,13 @@ public struct ProcessSampleBatch: Sendable {
     public let processes: [ProcessMetrics]
     public let totalPIDsEnumerated: Int
     public let accessibleUserPIDs: Int
-    public let permissionDeniedPIDs: Int
+    public let permissionDeniedPIDs: [pid_t]
+    /// Energy and CPU time of every process that reports energy, over this interval.
+    public let cpuJoules: Double
+    public let cpuSeconds: Double
+    /// False on machines whose kernel keeps no per-process energy (virtual machines).
+    public let energyCounterAvailable: Bool
     public let nativeSampleMs: Double
-    public let psFallbackMs: Double
 }
 
 public final class ProcessSampler: @unchecked Sendable {
@@ -74,6 +90,7 @@ public final class ProcessSampler: @unchecked Sendable {
         let interruptWakeups: UInt64
         let diskReadBytes: UInt64
         let diskWriteBytes: UInt64
+        let energyNj: UInt64
         let startAbstime: UInt64
     }
 
@@ -89,7 +106,7 @@ public final class ProcessSampler: @unchecked Sendable {
         mach_timebase_info(&tb)
         self.timebase = tb
         self.ownUID = getuid()
-        _ = sample(gpuUsage: [:], includePSFallback: false)
+        _ = sample()
     }
 
     private func ticksToNs(_ ticks: UInt64) -> UInt64 {
@@ -100,10 +117,7 @@ public final class ProcessSampler: @unchecked Sendable {
         return denom.dividingFullWidth((hi, lo)).quotient
     }
 
-    public func sample(
-        gpuUsage: [pid_t: GPUProcessUsage],
-        includePSFallback: Bool
-    ) -> ProcessSampleBatch {
+    public func sample() -> ProcessSampleBatch {
         lock.lock()
         defer { lock.unlock() }
 
@@ -124,8 +138,10 @@ public final class ProcessSampler: @unchecked Sendable {
         metrics.reserveCapacity(pids.count)
 
         var accessible = 0
-        var denied = 0
-        var seenNativePIDs = Set<pid_t>()
+        var denied: [pid_t] = []
+        var joules = 0.0
+        var cpuSeconds = 0.0
+        var energySeen = false
 
         for pid in pids where pid > 0 {
             var rusage = rusage_info_v6()
@@ -137,13 +153,12 @@ public final class ProcessSampler: @unchecked Sendable {
 
             if rRes != 0 {
                 if errno == EPERM || errno == EACCES {
-                    denied += 1
+                    denied.append(pid)
                 }
                 continue
             }
 
             accessible += 1
-            seenNativePIDs.insert(pid)
 
             let startAbstime = rusage.ri_proc_start_abstime
             let meta: CachedMeta
@@ -179,15 +194,18 @@ public final class ProcessSampler: @unchecked Sendable {
                 interruptWakeups: rusage.ri_interrupt_wkups,
                 diskReadBytes: rusage.ri_diskio_bytesread,
                 diskWriteBytes: rusage.ri_diskio_byteswritten,
+                energyNj: rusage.ri_energy_nj,
                 startAbstime: startAbstime
             )
             nextPrev[pid] = curr
+            if curr.energyNj > 0 { energySeen = true }
 
             var cpuPct = 0.0
             var idleW = 0.0
             var intrW = 0.0
             var diskR = 0.0
             var diskW = 0.0
+            var cpuW = 0.0
 
             if dtSec > 0.05, let prev = previousByPID[pid], prev.startAbstime == startAbstime {
                 let dUser = curr.userTimeNs >= prev.userTimeNs ? (curr.userTimeNs - prev.userTimeNs) : 0
@@ -203,9 +221,12 @@ public final class ProcessSampler: @unchecked Sendable {
                 let dWrite = curr.diskWriteBytes >= prev.diskWriteBytes ? (curr.diskWriteBytes - prev.diskWriteBytes) : 0
                 diskR = Double(dRead) / dtSec
                 diskW = Double(dWrite) / dtSec
-            }
 
-            let gpuPct = gpuUsage[pid]?.gpuPercent ?? 0.0
+                let dEnergy = curr.energyNj >= prev.energyNj ? (curr.energyNj - prev.energyNj) : 0
+                cpuW = Double(dEnergy) * 1e-9 / dtSec
+                joules += Double(dEnergy) * 1e-9
+                cpuSeconds += Double(dUser + dSys) * 1e-9
+            }
 
             metrics.append(ProcessMetrics(
                 pid: pid,
@@ -214,13 +235,14 @@ public final class ProcessSampler: @unchecked Sendable {
                 name: meta.name,
                 executablePath: meta.path,
                 cpuPercent: cpuPct,
-                gpuPercent: gpuPct,
+                gpuPercent: 0,
                 idleWakeupsPerSec: idleW,
                 interruptWakeupsPerSec: intrW,
                 diskReadBytesPerSec: diskR,
                 diskWriteBytesPerSec: diskW,
                 physicalFootprintBytes: rusage.ri_phys_footprint,
-                fromSystemFallback: false
+                fromSystemFallback: false,
+                cpuWatts: cpuW
             ))
         }
 
@@ -235,41 +257,16 @@ public final class ProcessSampler: @unchecked Sendable {
         let t1 = DispatchTime.now().uptimeNanoseconds
         let nativeMs = Double(t1 - t0) / 1e6
 
-        var psMs = 0.0
-        if includePSFallback {
-            let psStart = DispatchTime.now().uptimeNanoseconds
-            let sysRows = SystemProcessFallback.sampleNonUserProcesses(excludingUID: ownUID)
-            let psEnd = DispatchTime.now().uptimeNanoseconds
-            psMs = Double(psEnd - psStart) / 1e6
-
-            for row in sysRows where !seenNativePIDs.contains(row.pid) {
-                let gpuPct = gpuUsage[row.pid]?.gpuPercent ?? 0.0
-                metrics.append(ProcessMetrics(
-                    pid: row.pid,
-                    ppid: row.ppid,
-                    uid: row.uid,
-                    name: row.name,
-                    executablePath: row.executablePath,
-                    cpuPercent: row.cpuPercent,
-                    gpuPercent: gpuPct,
-                    idleWakeupsPerSec: 0,
-                    interruptWakeupsPerSec: 0,
-                    diskReadBytesPerSec: 0,
-                    diskWriteBytesPerSec: 0,
-                    physicalFootprintBytes: row.rssBytes,
-                    fromSystemFallback: true
-                ))
-            }
-        }
-
         return ProcessSampleBatch(
             elapsedSeconds: dtSec,
             processes: metrics,
             totalPIDsEnumerated: pids.count,
             accessibleUserPIDs: accessible,
             permissionDeniedPIDs: denied,
-            nativeSampleMs: nativeMs,
-            psFallbackMs: psMs
+            cpuJoules: joules,
+            cpuSeconds: cpuSeconds,
+            energyCounterAvailable: energySeen,
+            nativeSampleMs: nativeMs
         )
     }
 

@@ -69,6 +69,12 @@ struct ResolvedSleepBlocker: Identifiable, Sendable {
     }
 }
 
+struct ChildLabel: Equatable, Sendable {
+    let name: String
+    let title: String
+    let folder: String?
+}
+
 struct ActionBanner: Equatable, Sendable {
     let text: String
     let isWarning: Bool
@@ -103,6 +109,7 @@ struct WorkerTickOutput: Sendable {
         let snapshot: TelemetrySnapshot
         let sparkline: [PowerTimelinePoint]
         let consumers: [HistoricalAppConsumer]
+        let energySplit: EnergySplit
         let spikes: [RecordedSpike]
         let blockers: [ResolvedSleepBlocker]
     }
@@ -209,14 +216,15 @@ final class TelemetryWorker: @unchecked Sendable {
         }
     }
 
-    func queryHistory(range: HistoryRange, completion: @escaping @Sendable ([HistoricalAppConsumer], [RecordedSpike]) -> Void) {
+    func queryHistory(range: HistoryRange, completion: @escaping @Sendable ([HistoricalAppConsumer], EnergySplit, [RecordedSpike]) -> Void) {
         queue.async { [weak self] in
             autoreleasepool {
                 guard let self else { return }
                 let now = Date()
                 let consumers = (try? self.historyStore?.topConsumers(since: now.addingTimeInterval(-range.seconds), limit: 12)) ?? []
+                let split = (try? self.historyStore?.energySplit(since: now.addingTimeInterval(-range.seconds))) ?? .empty
                 let spikes = (try? self.historyStore?.recentSpikes(since: now.addingTimeInterval(-range.seconds), limit: 15)) ?? []
-                completion(consumers, spikes)
+                completion(consumers, split, spikes)
             }
         }
     }
@@ -323,8 +331,8 @@ final class TelemetryWorker: @unchecked Sendable {
     private func performTickOnQueue(forceFullUI: Bool) {
         autoreleasepool {
             let cfg = snapshotConfig()
-            let visibility: SystemVisibilityPolicy = (cfg.panelVisible || forceFullUI) ? .always : .adaptive
-            let snap = engine.sample(systemVisibility: visibility, unexplainedWattsThreshold: cfg.batteryAlertWatts)
+            let visibility: SystemVisibilityPolicy = (cfg.panelVisible || forceFullUI) ? .always : .periodic
+            let snap = engine.sample(systemVisibility: visibility)
             _ = try? historyStore?.record(snapshot: snap)
 
             let transition = spikeDetector.evaluate(snapshot: snap, store: historyStore)
@@ -378,11 +386,13 @@ final class TelemetryWorker: @unchecked Sendable {
                 let sparkline = (try? historyStore?.powerTimeline(since: now.addingTimeInterval(-3600), maxPoints: 48)) ?? []
                 let consumers = (try? historyStore?.topConsumers(since: now.addingTimeInterval(-cfg.historyRange.seconds), limit: 12)) ?? []
                 let spikes = (try? historyStore?.recentSpikes(since: now.addingTimeInterval(-cfg.historyRange.seconds), limit: 15)) ?? []
+                let split = (try? historyStore?.energySplit(since: now.addingTimeInterval(-cfg.historyRange.seconds))) ?? .empty
                 let blockers = Self.resolveSleepBlockers(assertions: snap.assertions, processes: snap.rawProcesses)
                 full = WorkerTickOutput.FullPayload(
                     snapshot: snap,
                     sparkline: sparkline,
                     consumers: consumers,
+                    energySplit: split,
                     spikes: spikes,
                     blockers: blockers
                 )
@@ -564,6 +574,7 @@ final class DamperMonitorModel {
     var snapshot: TelemetrySnapshot?
     var sparklinePoints: [PowerTimelinePoint] = []
     var historicalConsumers: [HistoricalAppConsumer] = []
+    var energySplit: EnergySplit = .empty
     var recentSpikes: [RecordedSpike] = []
     var sleepBlockers: [ResolvedSleepBlocker] = []
     var pausedEntries: [PausedProcessLedger.Entry] = []
@@ -582,6 +593,7 @@ final class DamperMonitorModel {
     private var forceKillResetTask: Task<Void, Never>?
     private var frozenGroupOrder: [String] = []
     private var frozenOrderTab: PopoverTab?
+    @ObservationIgnored private var childLabels: [pid_t: ChildLabel] = [:]
 
     init(settings: DamperSettings, dataDir: URL? = nil, checkMode: Bool = false) {
         self.settings = settings
@@ -691,9 +703,23 @@ final class DamperMonitorModel {
         forceKillResetTask = nil
         frozenGroupOrder = []
         frozenOrderTab = nil
+        childLabels = [:]
     }
 
-    /// Top 20 live apps by energy, freezing row order while a row is expanded so buttons never jump under the pointer.
+    /// Name and place of one process inside an expanded row, looked up once while the row is open.
+    func childLabel(for process: ProcessMetrics) -> ChildLabel {
+        if let known = childLabels[process.pid], known.name == process.name { return known }
+        let folder = isCheckMode ? nil : ProcessLabel.workingFolder(of: process.pid)
+        let label = ChildLabel(
+            name: process.name,
+            title: isCheckMode ? AppGrouper.friendlyDisplayName(for: process.name) : ProcessLabel.title(for: process),
+            folder: folder
+        )
+        childLabels[process.pid] = label
+        return label
+    }
+
+    /// Top 20 live apps by watts, freezing row order while a row is expanded so buttons never jump under the pointer.
     var displayedNowGroups: [AppEnergyGroup] {
         guard let snap = snapshot else { return [] }
         let sorted = Array(snap.groups.prefix(20))
@@ -756,9 +782,10 @@ final class DamperMonitorModel {
         historyRange = range
         guard !isCheckMode else { return }
         worker?.updateConfig({ $0.historyRange = range })
-        worker?.queryHistory(range: range) { [weak self] consumers, spikes in
+        worker?.queryHistory(range: range) { [weak self] consumers, split, spikes in
             Task { @MainActor [weak self] in
                 self?.historicalConsumers = consumers
+                self?.energySplit = split
                 self?.recentSpikes = spikes
             }
         }
@@ -899,6 +926,7 @@ final class DamperMonitorModel {
             snapshot = full.snapshot
             sparklinePoints = full.sparkline
             historicalConsumers = full.consumers
+            energySplit = full.energySplit
             recentSpikes = full.spikes
             sleepBlockers = full.blockers
         }
@@ -1040,8 +1068,8 @@ final class DamperMonitorModel {
             ),
         ]
 
-        let allProcs = [claudeChild1, claudeChild2, wsProc, agProc, waProc, caProc] + extraProcs
-        let groups = AppGrouper.group(processes: allProcs, assertions: assertions, totalDischargeWatts: 24.4)
+        let allProcs = ProcessPower.fixture([claudeChild1, claudeChild2, wsProc, agProc, waProc, caProc] + extraProcs)
+        let groups = AppGrouper.group(processes: allProcs, assertions: assertions)
 
         let memFixture = MemorySnapshot(
             timestamp: now,
@@ -1116,25 +1144,27 @@ final class DamperMonitorModel {
             HistoricalAppConsumer(
                 groupID: "bundle:/Applications/Claude.app", displayName: "Claude",
                 bundleID: "com.anthropic.claudefordesktop", isSystem: false,
-                sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 6.42,
-                avgWatts: 6.42, peakWatts: 11.8, avgCPUPercent: 38.2, peakCPUPercent: 64.0,
+                sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 1.42,
+                avgWatts: 1.42, peakWatts: 6.8, avgCPUPercent: 38.2, peakCPUPercent: 64.0,
                 avgGPUPercent: 0.3, peakGPUPercent: 1.2, maxSleepAssertions: 11, lastSeen: now
             ),
             HistoricalAppConsumer(
                 groupID: "proc:88:WindowServer", displayName: "WindowServer",
                 bundleID: nil, isSystem: true,
-                sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 5.18,
-                avgWatts: 5.18, peakWatts: 9.4, avgCPUPercent: 24.0, peakCPUPercent: 44.5,
+                sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 0.91,
+                avgWatts: 0.91, peakWatts: 2.4, avgCPUPercent: 24.0, peakCPUPercent: 44.5,
                 avgGPUPercent: 14.0, peakGPUPercent: 38.0, maxSleepAssertions: 0, lastSeen: now
             ),
             HistoricalAppConsumer(
                 groupID: "bundle:/Applications/Antigravity.app", displayName: "Antigravity",
                 bundleID: nil, isSystem: false,
-                sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 3.10,
-                avgWatts: 3.10, peakWatts: 6.8, avgCPUPercent: 18.5, peakCPUPercent: 34.0,
+                sampleCount: 120, activeSeconds: 3600, estimatedWattHours: 0.52,
+                avgWatts: 0.52, peakWatts: 1.8, avgCPUPercent: 18.5, peakCPUPercent: 34.0,
                 avgGPUPercent: 3.8, peakGPUPercent: 8.2, maxSleepAssertions: 0, lastSeen: now
             ),
         ]
+
+        self.energySplit = EnergySplit(appsWattHours: 3.1, baseWattHours: 11.6, measuredSince: now.addingTimeInterval(-3600))
 
         self.menuBarWattsText = "24 W"
         self.menuBarRAMText = "31 GB"

@@ -239,11 +239,7 @@ enum CLI {
             case "gpu": procs.sort { $0.gpuPercent > $1.gpuPercent }
             case "wakeups": procs.sort { max($0.idleWakeupsPerSec, $0.interruptWakeupsPerSec) > max($1.idleWakeupsPerSec, $1.interruptWakeupsPerSec) }
             case "mem": procs.sort { $0.physicalFootprintBytes > $1.physicalFootprintBytes }
-            default:
-                procs.sort {
-                    AppGrouper.computeEnergyScore(cpuPercent: $0.cpuPercent, gpuPercent: $0.gpuPercent, idleWakeupsPerSec: max($0.idleWakeupsPerSec, $0.interruptWakeupsPerSec * 0.2), diskBytesPerSec: $0.diskReadBytesPerSec + $0.diskWriteBytesPerSec, sleepAssertionCount: 0)
-                    > AppGrouper.computeEnergyScore(cpuPercent: $1.cpuPercent, gpuPercent: $1.gpuPercent, idleWakeupsPerSec: max($1.idleWakeupsPerSec, $1.interruptWakeupsPerSec * 0.2), diskBytesPerSec: $1.diskReadBytesPerSec + $1.diskWriteBytesPerSec, sleepAssertionCount: 0)
-                }
+            default: procs.sort { $0.cpuWatts + $0.gpuWatts > $1.cpuWatts + $1.gpuWatts }
             }
             let topProcs = Array(procs.prefix(limit))
             if json {
@@ -252,10 +248,10 @@ enum CLI {
             }
             print(String(format: "Live top processes (%.1f s sample · System %.2f W · Battery %d%% %+.2f W)",
                          snap.elapsedSeconds, snap.totalPowerWatts, snap.battery.percent, snap.battery.watts))
-            print("\(pad("PID", 7, right: true)) \(pad("PROCESS", 26)) \(pad("CPU%", 7, right: true)) \(pad("GPU%", 7, right: true)) \(pad("INT/S", 8, right: true)) \(pad("MEM MB", 8, right: true)) SOURCE")
+            print("\(pad("PID", 7, right: true)) \(pad("PROCESS", 26)) \(pad("CPU%", 7, right: true)) \(pad("GPU%", 7, right: true)) \(pad("INT/S", 8, right: true)) \(pad("MEM MB", 8, right: true)) \(pad("WATT", 8, right: true)) SOURCE")
             for p in topProcs {
                 let memMB = Double(p.physicalFootprintBytes) / (1024.0 * 1024.0)
-                print("\(pad("\(p.pid)", 7, right: true)) \(pad(p.name, 26)) \(pad(String(format: "%.1f", p.cpuPercent), 7, right: true)) \(pad(String(format: "%.1f", p.gpuPercent), 7, right: true)) \(pad(String(format: "%.0f", p.interruptWakeupsPerSec), 8, right: true)) \(pad(String(format: "%.0f", memMB), 8, right: true)) \(p.fromSystemFallback ? "sys-ps" : "native")")
+                print("\(pad("\(p.pid)", 7, right: true)) \(pad(p.name, 26)) \(pad(String(format: "%.1f", p.cpuPercent), 7, right: true)) \(pad(String(format: "%.1f", p.gpuPercent), 7, right: true)) \(pad(String(format: "%.0f", p.interruptWakeupsPerSec), 8, right: true)) \(pad(String(format: "%.0f", memMB), 8, right: true)) \(pad(wattsText(p.cpuWatts + p.gpuWatts, estimated: p.wattsEstimated), 8, right: true)) \(p.fromSystemFallback ? "sys-ps" : "native")")
             }
             return 0
         }
@@ -266,7 +262,7 @@ enum CLI {
         case "gpu": groups.sort { $0.gpuPercent > $1.gpuPercent }
         case "wakeups": groups.sort { max($0.idleWakeupsPerSec, $0.interruptWakeupsPerSec) > max($1.idleWakeupsPerSec, $1.interruptWakeupsPerSec) }
         case "mem": groups.sort { $0.memoryBytes > $1.memoryBytes }
-        default: break // already sorted by energyScore
+        default: break // already sorted by watts
         }
         let topGroups = Array(groups.prefix(limit))
 
@@ -277,16 +273,21 @@ enum CLI {
 
         print(String(format: "Live top apps (%.1f s sample · System %.2f W · Battery %d%% %+.2f W · GPU %.2f W)",
                      snap.elapsedSeconds, snap.totalPowerWatts, snap.battery.percent, snap.battery.watts, snap.gpuWatts))
-        print("\(pad("APP", 24)) \(pad("PIDS", 4, right: true)) \(pad("PID", 6, right: true)) \(pad("CPU%", 6, right: true)) \(pad("GPU%", 6, right: true)) \(pad("INT/S", 7, right: true)) \(pad("MEM MB", 7, right: true)) \(pad("SCORE", 6, right: true)) \(pad("~WATT", 6, right: true)) FLAGS")
+        print("\(pad("APP", 24)) \(pad("PIDS", 4, right: true)) \(pad("PID", 6, right: true)) \(pad("CPU%", 6, right: true)) \(pad("GPU%", 6, right: true)) \(pad("INT/S", 7, right: true)) \(pad("MEM MB", 7, right: true)) \(pad("SCORE", 6, right: true)) \(pad("WATT", 8, right: true)) FLAGS")
         for g in topGroups {
             var flags: [String] = []
             if g.isSystem { flags.append("SYS") }
             if g.isProtected { flags.append("PROTECTED") }
             if g.sleepAssertionCount > 0 { flags.append("SLEEP(\(g.sleepAssertionCount))") }
             let memMB = Double(g.memoryBytes) / (1024.0 * 1024.0)
-            print("\(pad(g.displayName, 24)) \(pad("\(g.processCount)", 4, right: true)) \(pad("\(g.primaryPID)", 6, right: true)) \(pad(String(format: "%.1f", g.cpuPercent), 6, right: true)) \(pad(String(format: "%.1f", g.gpuPercent), 6, right: true)) \(pad(String(format: "%.0f", g.interruptWakeupsPerSec), 7, right: true)) \(pad(String(format: "%.0f", memMB), 7, right: true)) \(pad(String(format: "%.1f", g.energyScore), 6, right: true)) \(pad(String(format: "%.2fW", g.estimatedWatts), 6, right: true)) \(flags.joined(separator: ","))")
+            print("\(pad(g.displayName, 24)) \(pad("\(g.processCount)", 4, right: true)) \(pad("\(g.primaryPID)", 6, right: true)) \(pad(String(format: "%.1f", g.cpuPercent), 6, right: true)) \(pad(String(format: "%.1f", g.gpuPercent), 6, right: true)) \(pad(String(format: "%.0f", g.interruptWakeupsPerSec), 7, right: true)) \(pad(String(format: "%.0f", memMB), 7, right: true)) \(pad(String(format: "%.1f", g.energyScore), 6, right: true)) \(pad(wattsText(g.estimatedWatts, estimated: g.wattsEstimated), 8, right: true)) \(flags.joined(separator: ","))")
         }
+        print(String(format: "Apps %.2f W · Screens, idle & other %.2f W   (~ estimated from CPU time)", snap.appsWatts, snap.baseWatts))
         return 0
+    }
+
+    private static func wattsText(_ watts: Double, estimated: Bool) -> String {
+        (estimated ? "~" : "") + String(format: "%.2fW", watts)
     }
 
     struct ResolvedAssertion: Codable {
@@ -469,8 +470,8 @@ enum CLI {
     static func cmdRecord(args: [String], json: Bool, dataDir: URL?) throws -> Int32 {
         let interval = max(1.0, Double(parseOption("--interval", in: args) ?? "5") ?? 5.0)
         let durationOpt = parseOption("--duration", in: args).flatMap(Double.init)
-        let visStr = parseOption("--system-visibility", in: args) ?? "adaptive"
-        let vis = SystemVisibilityPolicy(rawValue: visStr) ?? .adaptive
+        let visStr = parseOption("--system-visibility", in: args) ?? "periodic"
+        let vis = SystemVisibilityPolicy(rawValue: visStr) ?? .periodic
 
         var policy = SpikePolicy()
         if let battThresh = parseOption("--battery-watts", in: args).flatMap(Double.init) {

@@ -198,7 +198,7 @@ final class DamperMCPServer {
                 case "gpu": procs.sort { $0.gpuPercent > $1.gpuPercent }
                 case "wakeups": procs.sort { max($0.idleWakeupsPerSec, $0.interruptWakeupsPerSec) > max($1.idleWakeupsPerSec, $1.interruptWakeupsPerSec) }
                 case "mem": procs.sort { $0.physicalFootprintBytes > $1.physicalFootprintBytes }
-                default: procs.sort { ($0.cpuPercent + $0.gpuPercent * 1.35) > ($1.cpuPercent + $1.gpuPercent * 1.35) }
+                default: procs.sort { $0.cpuWatts + $0.gpuWatts > $1.cpuWatts + $1.gpuWatts }
                 }
                 return try encodeText(Array(procs.prefix(limit)))
             }
@@ -368,7 +368,7 @@ final class DamperMCPServer {
         ],
         [
             "name": "damper_top_apps",
-            "description": "List top energy/battery-draining apps live or over historical windows (1h, 6h, 24h, 7d), grouped by parent app or raw PID.",
+            "description": "List top energy/battery-draining apps live or over historical windows (1h, 6h, 24h, 7d), grouped by parent app or raw PID. estimatedWatts is the CPU energy macOS measured for the app plus its share of the GPU; it does not include screens or idle power, so the sum is well below damper_status totalPowerWatts. wattsEstimated=true marks system processes, whose CPU watts are estimated from CPU time.",
             "inputSchema": [
                 "type": "object",
                 "properties": [

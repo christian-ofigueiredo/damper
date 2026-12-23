@@ -207,6 +207,22 @@ public struct PeriodSummary: Sendable, Codable {
     }
 }
 
+/// Energy of a period split between apps and the rest of the Mac (screens, idle power and so on).
+public struct EnergySplit: Sendable, Codable {
+    public let appsWattHours: Double
+    public let baseWattHours: Double
+    /// First sample with measured per-app energy; older samples used another method and are not counted.
+    public let measuredSince: Date?
+
+    public init(appsWattHours: Double, baseWattHours: Double, measuredSince: Date?) {
+        self.appsWattHours = appsWattHours
+        self.baseWattHours = baseWattHours
+        self.measuredSince = measuredSince
+    }
+
+    public static let empty = EnergySplit(appsWattHours: 0, baseWattHours: 0, measuredSince: nil)
+}
+
 public enum HistoryStoreError: Error, LocalizedError {
     case openFailed(String)
     case prepareFailed(String)
@@ -349,26 +365,34 @@ public final class HistoryStore: @unchecked Sendable {
 
     private func migrateSchemaIfNeeded() throws {
         guard let db else { return }
-        var existingCols = Set<String>()
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "PRAGMA table_info(samples);", -1, &stmt, nil) == SQLITE_OK, let stmt {
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                if let cStr = sqlite3_column_text(stmt, 1) {
-                    existingCols.insert(String(cString: cStr))
+        func columns(of table: String) -> Set<String> {
+            var names = Set<String>()
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    if let cStr = sqlite3_column_text(stmt, 1) { names.insert(String(cString: cStr)) }
                 }
+                sqlite3_finalize(stmt)
             }
-            sqlite3_finalize(stmt)
+            return names
         }
 
+        let sampleColumns = columns(of: "samples")
         let migrations: [(String, String)] = [
             ("memory_used_gb", "ALTER TABLE samples ADD COLUMN memory_used_gb REAL NOT NULL DEFAULT 0;"),
             ("memory_total_gb", "ALTER TABLE samples ADD COLUMN memory_total_gb REAL NOT NULL DEFAULT 0;"),
             ("memory_compressed_gb", "ALTER TABLE samples ADD COLUMN memory_compressed_gb REAL NOT NULL DEFAULT 0;"),
             ("swap_used_gb", "ALTER TABLE samples ADD COLUMN swap_used_gb REAL NOT NULL DEFAULT 0;"),
             ("memory_pressure", "ALTER TABLE samples ADD COLUMN memory_pressure TEXT NOT NULL DEFAULT 'Normal';"),
+            // Older rows split the whole machine's watts among the visible apps. They stay
+            // for CPU, GPU and memory, but their watts are never added to measured ones.
+            ("apps_watts", "ALTER TABLE samples ADD COLUMN apps_watts REAL;"),
         ]
-        for (col, sql) in migrations where !existingCols.contains(col) {
+        for (col, sql) in migrations where !sampleColumns.contains(col) {
             try exec(sql)
+        }
+        if !columns(of: "app_samples").contains("watts_measured") {
+            try exec("ALTER TABLE app_samples ADD COLUMN watts_measured INTEGER NOT NULL DEFAULT 0;")
         }
     }
 
@@ -400,8 +424,8 @@ public final class HistoryStore: @unchecked Sendable {
                 INSERT INTO samples
                 (ts, dt, battery_pct, battery_watts, smc_watts, dc_in_watts, gpu_watts, total_watts,
                  is_charging, external_connected, thermal_state, sleep_blockers,
-                 memory_used_gb, memory_total_gb, memory_compressed_gb, swap_used_gb, memory_pressure)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 memory_used_gb, memory_total_gb, memory_compressed_gb, swap_used_gb, memory_pressure, apps_watts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sampleSQL, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -433,6 +457,7 @@ public final class HistoryStore: @unchecked Sendable {
             sqlite3_bind_double(stmt, 15, snapshot.memory.compressedGB)
             sqlite3_bind_double(stmt, 16, snapshot.memory.swapUsedGB)
             sqlite3_bind_text(stmt, 17, snapshot.memory.pressureLevel.rawValue, -1, Self.transient)
+            sqlite3_bind_double(stmt, 18, snapshot.appsWatts)
 
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw HistoryStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
@@ -442,8 +467,8 @@ public final class HistoryStore: @unchecked Sendable {
             let appSQL = """
                 INSERT INTO app_samples
                 (sample_id, ts, dt, group_id, display_name, bundle_id, is_system, process_count, primary_pid,
-                 cpu_pct, gpu_pct, wakeups_per_sec, memory_mb, sleep_assertions, energy_score, est_watts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 cpu_pct, gpu_pct, wakeups_per_sec, memory_mb, sleep_assertions, energy_score, est_watts, watts_measured)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1);
                 """
             var appStmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, appSQL, -1, &appStmt, nil) == SQLITE_OK, let appStmt else {
@@ -733,7 +758,7 @@ public final class HistoryStore: @unchecked Sendable {
 
         let orderClause = (sortBy == "mem" || sortBy == "memory")
             ? "ORDER BY peak_mem DESC, avg_mem DESC"
-            : "ORDER BY wh DESC, avg_cpu DESC"
+            : "HAVING SUM(watts_measured) > 0 ORDER BY wh DESC, avg_cpu DESC"
 
         let sql = """
             SELECT
@@ -743,9 +768,9 @@ public final class HistoryStore: @unchecked Sendable {
                 MAX(is_system) AS is_system,
                 COUNT(*) AS cnt,
                 SUM(dt) AS active_sec,
-                SUM(est_watts * dt) / 3600.0 AS wh,
-                AVG(est_watts) AS avg_w,
-                MAX(est_watts) AS peak_w,
+                SUM(CASE WHEN watts_measured = 1 THEN est_watts * dt ELSE 0 END) / 3600.0 AS wh,
+                COALESCE(AVG(CASE WHEN watts_measured = 1 THEN est_watts END), 0) AS avg_w,
+                COALESCE(MAX(CASE WHEN watts_measured = 1 THEN est_watts END), 0) AS peak_w,
                 AVG(cpu_pct) AS avg_cpu,
                 MAX(cpu_pct) AS peak_cpu,
                 AVG(gpu_pct) AS avg_gpu,
@@ -796,6 +821,31 @@ public final class HistoryStore: @unchecked Sendable {
             ))
         }
         return results
+    }
+
+    public func energySplit(since: Date) throws -> EnergySplit {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return .empty }
+
+        let sql = """
+            SELECT COALESCE(SUM(apps_watts * dt), 0) / 3600.0,
+                   COALESCE(SUM(MAX(total_watts - apps_watts, 0) * dt), 0) / 3600.0,
+                   MIN(ts)
+            FROM samples WHERE ts >= ? AND apps_watts IS NOT NULL;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw HistoryStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970)
+        guard sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 2) != SQLITE_NULL else { return .empty }
+        return EnergySplit(
+            appsWattHours: sqlite3_column_double(stmt, 0),
+            baseWattHours: sqlite3_column_double(stmt, 1),
+            measuredSince: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+        )
     }
 
     public func recentSpikes(since: Date, limit: Int = 50) throws -> [RecordedSpike] {

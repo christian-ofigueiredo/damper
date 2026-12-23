@@ -58,6 +58,11 @@ struct PopoverView: View {
     /// never jumps, resizes, or clips inside the Liquid Glass panel.
     private static let tabCardHeight: CGFloat = 356
 
+    /// An app this heavy is worth a look: roughly one performance core flat out, or a busy GPU.
+    private static let heavyAppWatts: Double = 4
+
+    private static let visibleChildren = 5
+
     private static let spikeTimeFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.timeStyle = .short
@@ -406,6 +411,11 @@ struct PopoverView: View {
         let topGroups = model.displayedNowGroups
         return VStack(alignment: .leading, spacing: 0) {
             if !topGroups.isEmpty {
+                if let snap = model.snapshot {
+                    powerSplitHeader(snap)
+                    Divider().padding(.horizontal, 12).opacity(0.5)
+                }
+
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         VStack(spacing: 0) {
@@ -444,6 +454,31 @@ struct PopoverView: View {
                 .strokeBorder(cardStrokeColor, lineWidth: 0.5)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// Where the whole machine's watts go. Most of them usually belong to no app.
+    private func powerSplitHeader(_ snap: TelemetrySnapshot) -> some View {
+        let cpu = snap.groups.reduce(0.0) { $0 + $1.cpuWatts }
+        let gpu = snap.groups.reduce(0.0) { $0 + $1.gpuWatts }
+        let total = max(snap.totalPowerWatts, snap.appsWatts, 0.001)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            compositionBar([
+                (cpu / total, .blue.opacity(0.85)),
+                (gpu / total, .cyan.opacity(0.85)),
+                (snap.baseWatts / total, .primary.opacity(colorScheme == .dark ? 0.22 : 0.16)),
+            ])
+            HStack(spacing: 10) {
+                legendDot("CPU \(PowerFormat.watts(cpu))", color: .blue)
+                legendDot("GPU \(PowerFormat.watts(gpu))", color: .cyan)
+                Spacer(minLength: 2)
+                legendDot("Screens, idle & other \(PowerFormat.watts(snap.baseWatts))", color: .secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .help("CPU and GPU watts belong to the apps below. The rest is screens, memory, storage, radios and idle power, plus processes too short to catch.")
     }
 
     private func appRow(_ group: AppEnergyGroup) -> some View {
@@ -511,10 +546,11 @@ struct PopoverView: View {
                     Spacer(minLength: 4)
 
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(String(format: "%.1f W", group.estimatedWatts))
+                        Text(PowerFormat.watts(group.estimatedWatts, estimated: group.wattsEstimated))
                             .font(.system(size: 12.5, weight: .semibold))
                             .monospacedDigit()
-                            .foregroundStyle(group.estimatedWatts >= 8.0 ? .orange : .primary)
+                            .foregroundStyle(group.estimatedWatts >= Self.heavyAppWatts ? .orange : .primary)
+                            .help(group.wattsEstimated ? "Estimated from CPU time: macOS does not report the energy of system processes." : "CPU energy measured by macOS, plus this app's share of the GPU.")
 
                         Text(formatMemory(group.memoryBytes))
                             .font(.system(size: 10.5))
@@ -534,7 +570,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
 
             if isExpanded {
-                expandedDetail(group, isPaused: isPaused)
+                expandedDetail(group, isPaused: isPaused, byMemory: false)
             }
         }
     }
@@ -558,16 +594,21 @@ struct PopoverView: View {
         }
     }
 
-    private func expandedDetail(_ group: AppEnergyGroup, isPaused: Bool) -> some View {
+    private func expandedDetail(_ group: AppEnergyGroup, isPaused: Bool, byMemory: Bool) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 14) {
                 metricChip("PID", "\(group.primaryPID)")
-                metricChip("Wakeups", String(format: "%.0f/s", max(group.idleWakeupsPerSec, group.interruptWakeupsPerSec)))
-                metricChip("Score", String(format: "%.0f", group.energyScore))
+                metricChip("CPU", PowerFormat.watts(group.cpuWatts, estimated: group.wattsEstimated, fine: true))
+                metricChip("GPU", PowerFormat.watts(group.gpuWatts, fine: true))
+                metricChip("Wakeups", wakeupsText(group))
                 if group.sleepAssertionCount > 0 {
                     metricChip("Sleep Locks", "\(group.sleepAssertionCount)")
                 }
                 Spacer(minLength: 0)
+            }
+
+            if group.processCount > 1 {
+                childList(group, byMemory: byMemory)
             }
 
             if let hint = group.diagnosticHint {
@@ -671,6 +712,73 @@ struct PopoverView: View {
         .padding(.top, 2)
     }
 
+    /// `ps` gives no wakeups for system processes: unknown is not zero.
+    private func wakeupsText(_ group: AppEnergyGroup) -> String {
+        if group.children.allSatisfy(\.fromSystemFallback) { return "—" }
+        return String(format: "%.0f/s", max(group.idleWakeupsPerSec, group.interruptWakeupsPerSec))
+    }
+
+    /// The busiest processes inside a group, so "Claude · 137" says which of them is working.
+    private func childList(_ group: AppEnergyGroup, byMemory: Bool) -> some View {
+        let sorted = byMemory
+            ? group.children.sorted { $0.physicalFootprintBytes > $1.physicalFootprintBytes }
+            : group.children
+        let shown = sorted.prefix(Self.visibleChildren)
+        let rest = sorted.dropFirst(Self.visibleChildren)
+
+        return VStack(spacing: 6) {
+            ForEach(shown, id: \.pid) { process in
+                let label = model.childLabel(for: process)
+                HStack(spacing: 6) {
+                    Text(label.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                    if let folder = label.folder {
+                        Text(folder)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(String(format: "%.0f%% CPU", process.cpuPercent))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text(childValue([process], byMemory: byMemory))
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 52, alignment: .trailing)
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .help("PID \(process.pid)")
+            }
+
+            if !rest.isEmpty {
+                HStack {
+                    Text("\(rest.count) more")
+                    Spacer(minLength: 4)
+                    Text(childValue(Array(rest), byMemory: byMemory))
+                }
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func childValue(_ processes: [ProcessMetrics], byMemory: Bool) -> String {
+        if byMemory {
+            return formatMemory(processes.reduce(UInt64(0)) { $0 &+ $1.physicalFootprintBytes })
+        }
+        return PowerFormat.watts(
+            processes.reduce(0.0) { $0 + $1.cpuWatts + $1.gpuWatts },
+            estimated: processes.contains { $0.wattsEstimated && $0.cpuWatts > 0 },
+            fine: true
+        )
+    }
+
     private func metricChip(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
@@ -737,9 +845,9 @@ struct PopoverView: View {
                     memoryCompositionBar(m)
 
                     HStack(spacing: 10) {
-                        ramBreakdownDot("App", value: m.appGB, color: .blue)
-                        ramBreakdownDot("Wired", value: m.wiredGB, color: .orange)
-                        ramBreakdownDot("Comp", value: m.compressedGB, color: .purple)
+                        legendDot(String(format: "App %.1fG", m.appGB), color: .blue)
+                        legendDot(String(format: "Wired %.1fG", m.wiredGB), color: .orange)
+                        legendDot(String(format: "Comp %.1fG", m.compressedGB), color: .purple)
                         Spacer(minLength: 2)
                         Text(String(format: "Swap %.1fG", m.swapUsedGB))
                             .font(.system(size: 10, weight: m.swapUsedGB >= 2.0 ? .semibold : .regular))
@@ -795,43 +903,42 @@ struct PopoverView: View {
 
     private func memoryCompositionBar(_ m: MemorySnapshot) -> some View {
         let total = max(1.0, Double(m.totalBytes))
-        let appFrac = min(1.0, Double(m.appBytes) / total)
-        let wiredFrac = min(max(0, 1.0 - appFrac), Double(m.wiredBytes) / total)
-        let compFrac = min(max(0, 1.0 - appFrac - wiredFrac), Double(m.compressedBytes) / total)
-        let cachedFrac = min(max(0, 1.0 - appFrac - wiredFrac - compFrac), Double(m.cachedBytes) / total)
+        return compositionBar([
+            (Double(m.appBytes) / total, .blue.opacity(0.85)),
+            (Double(m.wiredBytes) / total, .orange.opacity(0.85)),
+            (Double(m.compressedBytes) / total, .purple.opacity(0.85)),
+            (Double(m.cachedBytes) / total, .primary.opacity(colorScheme == .dark ? 0.22 : 0.16)),
+        ])
+    }
 
+    /// Stacked bar of fractions of a whole; whatever they leave empty shows the track.
+    private func compositionBar(_ segments: [(fraction: Double, color: Color)]) -> some View {
+        let visible = segments.filter { $0.fraction > 0.005 }
         return GeometryReader { geo in
-            let w = geo.size.width
-            ZStack(alignment: .leading) {
-                Capsule().fill(.primary.opacity(0.08))
-                HStack(spacing: 1) {
-                    if appFrac > 0.005 {
-                        Rectangle().fill(Color.blue.opacity(0.85)).frame(width: max(2, w * appFrac))
-                    }
-                    if wiredFrac > 0.005 {
-                        Rectangle().fill(Color.orange.opacity(0.85)).frame(width: max(2, w * wiredFrac))
-                    }
-                    if compFrac > 0.005 {
-                        Rectangle().fill(Color.purple.opacity(0.85)).frame(width: max(2, w * compFrac))
-                    }
-                    if cachedFrac > 0.005 {
-                        Rectangle().fill(.primary.opacity(colorScheme == .dark ? 0.22 : 0.16)).frame(width: max(2, w * cachedFrac))
-                    }
-                    Spacer(minLength: 0)
+            // The 1 pt gaps come out of the segments, so a full bar ends exactly on the card's edge.
+            let width = geo.size.width - CGFloat(max(0, visible.count - 1))
+            HStack(spacing: 1) {
+                ForEach(Array(visible.enumerated()), id: \.offset) { _, segment in
+                    Rectangle()
+                        .fill(segment.color)
+                        .frame(width: max(2, width * min(1, segment.fraction)))
                 }
-                .clipShape(Capsule())
             }
+            .frame(width: geo.size.width, alignment: .leading)
+            .background(.primary.opacity(0.08))
+            .clipShape(Capsule())
         }
         .frame(height: 7)
     }
 
-    private func ramBreakdownDot(_ label: String, value: Double, color: Color) -> some View {
+    private func legendDot(_ text: String, color: Color) -> some View {
         HStack(spacing: 3.5) {
             Circle().fill(color.opacity(0.9)).frame(width: 5.5, height: 5.5)
-            Text(String(format: "%@ %.1fG", label, value))
+            Text(text)
                 .font(.system(size: 10))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
@@ -879,7 +986,7 @@ struct PopoverView: View {
                                 .monospacedDigit()
                             if group.estimatedWatts >= 0.2 {
                                 Text("·")
-                                Text(String(format: "%.1f W", group.estimatedWatts))
+                                Text(PowerFormat.watts(group.estimatedWatts, estimated: group.wattsEstimated))
                                     .monospacedDigit()
                             }
                             if isPaused {
@@ -921,7 +1028,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
 
             if isExpanded {
-                expandedDetail(group, isPaused: isPaused)
+                expandedDetail(group, isPaused: isPaused, byMemory: true)
             }
         }
     }
@@ -951,6 +1058,15 @@ struct PopoverView: View {
             .padding(.top, 10)
             .fixedSize(horizontal: false, vertical: true)
 
+            if let split = PowerFormat.split(model.energySplit, rangeSeconds: model.historyRange.seconds) {
+                Text(split)
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+            }
+
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 8) {
                     if !model.recentSpikes.isEmpty {
@@ -960,7 +1076,7 @@ struct PopoverView: View {
                                 .foregroundStyle(.orange)
                                 .padding(.horizontal, 12)
 
-                            ForEach(model.recentSpikes.prefix(4), id: \.id) { spike in
+                            ForEach(model.recentSpikes.prefix(3), id: \.id) { spike in
                                 HStack(spacing: 8) {
                                     Circle()
                                         .fill(spike.isResolved ? Color.orange.opacity(0.75) : Color.red)
@@ -1000,14 +1116,13 @@ struct PopoverView: View {
                                         Text(AppGrouper.friendlyDisplayName(for: row.displayName))
                                             .font(.system(size: 12.5, weight: .medium))
                                             .lineLimit(1)
-                                        Text(String(format: "Avg %.1f W · Peak %.1f W · Peak %.0f%% CPU",
-                                                    row.avgWatts, row.peakWatts, row.peakCPUPercent))
+                                        Text("Avg \(PowerFormat.watts(row.avgWatts)) · Peak \(PowerFormat.watts(row.peakWatts)) · Peak \(Int(row.peakCPUPercent.rounded()))% CPU")
                                             .font(.system(size: 10.5))
                                             .monospacedDigit()
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    Text(String(format: "%.2f Wh", row.estimatedWattHours))
+                                    Text(PowerFormat.wattHours(row.estimatedWattHours, estimated: row.isSystem))
                                         .font(.system(size: 12, weight: .semibold))
                                         .monospacedDigit()
                                 }

@@ -138,6 +138,7 @@ let ioReport = IOReportReader()
 let smcReader = SMCReader()
 let gpuReader = GPUUsageReader()
 let procSampler = ProcessSampler()
+let systemSampler = SystemProcessSampler()
 let selfMonitor = SelfStatsMonitor()
 
 let totalTicks = max(1, Int((cfg.durationSeconds / cfg.intervalSeconds).rounded()))
@@ -195,11 +196,17 @@ for tick in 1...totalTicks {
     let tAssert0 = DispatchTime.now().uptimeNanoseconds
     let assertions = AssertionReader.read(onlySleepBlockers: true)
     let tProc0 = DispatchTime.now().uptimeNanoseconds
-    let batch = procSampler.sample(gpuUsage: gpu, includePSFallback: cfg.includePSFallback)
+    let batch = procSampler.sample()
+    let tSys0 = DispatchTime.now().uptimeNanoseconds
+    let system = cfg.includePSFallback ? systemSampler.sample(pids: batch.permissionDeniedPIDs, refreshAfter: 0) : []
+    let psFallbackMs = Double(DispatchTime.now().uptimeNanoseconds - tSys0) / 1e6
     let tGroup0 = DispatchTime.now().uptimeNanoseconds
 
-    let wattPool = batt.isDischarging ? batt.dischargeWatts : (smc.systemPowerWatts ?? (soc.available ? soc.totalWatts : 0.0))
-    let groups = AppGrouper.group(processes: batch.processes, assertions: assertions, totalDischargeWatts: wattPool)
+    let processes = ProcessPower.assign(
+        to: batch.processes + system, gpuUsage: gpu, gpuWatts: soc.gpuWatts,
+        energyCounterAvailable: batch.energyCounterAvailable, rate: CPUEnergyRate()
+    )
+    let groups = AppGrouper.group(processes: processes, assertions: assertions)
 
     let tickEnd = DispatchTime.now().uptimeNanoseconds
     let tickMs = Double(tickEnd - tickStart) / 1e6
@@ -227,7 +234,7 @@ for tick in 1...totalTicks {
     selfWakeSum += selfStat.idleWakeupsPerSec
 
     nativeMsSum += batch.nativeSampleMs
-    psMsSum += batch.psFallbackMs
+    psMsSum += psFallbackMs
     totalTickMsSum += tickMs
 
     lastBattery = batt
@@ -238,7 +245,7 @@ for tick in 1...totalTicks {
     lastPIDStats = PIDStats(
         totalEnumerated: batch.totalPIDsEnumerated,
         accessibleUserPIDs: batch.accessibleUserPIDs,
-        permissionDeniedPIDs: batch.permissionDeniedPIDs
+        permissionDeniedPIDs: batch.permissionDeniedPIDs.count
     )
 
     if !cfg.jsonOutput {
@@ -248,7 +255,7 @@ for tick in 1...totalTicks {
         let top1 = groups.first.map { "\($0.displayName) \(String(format: "%.1f", $0.cpuPercent))% CPU" } ?? "none"
         print(String(
             format: "[%02d/%02d] Batt %@ · %@ · %@ · tick %.1fms (native %.1f, ps %.1f) · self %.2f%% CPU / %.1f MB · #1 %@",
-            tick, totalTicks, battStr, smcStr, gpuWStr, tickMs, batch.nativeSampleMs, batch.psFallbackMs,
+            tick, totalTicks, battStr, smcStr, gpuWStr, tickMs, batch.nativeSampleMs, psFallbackMs,
             selfStat.cpuPercent, selfStat.physicalFootprintMB, top1
         ))
     }

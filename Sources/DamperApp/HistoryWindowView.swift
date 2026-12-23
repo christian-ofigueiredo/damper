@@ -64,6 +64,7 @@ final class HistoryWindowModel {
     var timeline: [PowerTimelinePoint] = []
     var consumers: [HistoricalAppConsumer] = []
     var memoryConsumers: [HistoricalAppConsumer] = []
+    var energySplit: EnergySplit = .empty
     var spikes: [RecordedSpike] = []
     var sleepEvents: [RecordedSleepEvent] = []
     var interventions: [InterventionRecord] = []
@@ -124,6 +125,7 @@ final class HistoryWindowModel {
                 self.timeline = series
                 self.consumers = apps
                 self.memoryConsumers = memApps
+                self.energySplit = (try? store.energySplit(since: since)) ?? .empty
                 self.spikes = sp
                 self.sleepEvents = sl
                 self.interventions = acts
@@ -220,6 +222,7 @@ final class HistoryWindowModel {
                 let series = (try? store.powerTimeline(since: since, maxPoints: selectedRange.maxTimelinePoints)) ?? []
                 let apps = (try? store.topConsumers(since: since, limit: 20, sortBy: "energy")) ?? []
                 let memApps = (try? store.topConsumers(since: since, limit: 20, sortBy: "memory")) ?? []
+                let split = (try? store.energySplit(since: since)) ?? .empty
                 let sp = (try? store.recentSpikes(since: since, limit: 40)) ?? []
                 let sl = (try? store.recentSleepEvents(since: since, limit: 30)) ?? []
                 let acts = (try? store.recentInterventions(limit: 40)) ?? []
@@ -231,6 +234,7 @@ final class HistoryWindowModel {
                     self.timeline = series
                     self.consumers = apps
                     self.memoryConsumers = memApps
+                    self.energySplit = split
                     self.spikes = sp
                     self.sleepEvents = sl
                     self.interventions = acts
@@ -841,8 +845,22 @@ struct HistoryWindowView: View {
             .padding(.horizontal, 12)
             .padding(.top, 12)
 
+            if historyModel.consumerSort == .energy,
+               let split = PowerFormat.split(historyModel.energySplit, rangeSeconds: historyModel.range.seconds) {
+                Text(split)
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+            }
+
             if activeRows.isEmpty {
-                Text("No app samples in this window yet.")
+                Text(historyModel.consumerSort == .energy && !historyModel.timeline.isEmpty
+                     ? "Energy per app is measured from now on. Older samples used a different method and are left out."
+                     : "No app samples in this window yet.")
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -869,7 +887,7 @@ struct HistoryWindowView: View {
                                     }
                                     Spacer()
                                     if historyModel.consumerSort == .energy {
-                                        Text(String(format: "%.2f Wh", row.estimatedWattHours))
+                                        Text(PowerFormat.wattHours(row.estimatedWattHours, estimated: row.isSystem))
                                             .font(.system(size: 12, weight: .semibold))
                                             .monospacedDigit()
                                     } else {
@@ -896,7 +914,7 @@ struct HistoryWindowView: View {
 
                                 HStack(spacing: 8) {
                                     if historyModel.consumerSort == .energy {
-                                        Text(String(format: "Avg %.1f W · Peak %.1f W", row.avgWatts, row.peakWatts))
+                                        Text("Avg \(PowerFormat.watts(row.avgWatts)) · Peak \(PowerFormat.watts(row.peakWatts))")
                                         Text("·")
                                         Text(String(format: "Peak %.0f%% CPU", row.peakCPUPercent))
                                         if row.peakMemoryMB >= 512 {

@@ -92,7 +92,11 @@ public final class SpikeDetector: @unchecked Sendable {
         defer { lock.unlock() }
 
         let now = snapshot.timestamp
-        let nonIgnoredTop = snapshot.groups.first { !policy.isIgnored($0.displayName) }
+        // Protected processes (WindowServer) are left out: they are now in every sample, and there is
+        // nothing the user can do about them.
+        let nonIgnoredTop = snapshot.groups
+            .filter { !$0.isProtected && !policy.isIgnored($0.displayName) }
+            .max { $0.energyScore < $1.energyScore }
 
         let onBattery = snapshot.battery.isOnBattery
         let watts = onBattery ? snapshot.battery.dischargeWatts : snapshot.totalPowerWatts
@@ -103,7 +107,7 @@ public final class SpikeDetector: @unchecked Sendable {
 
         // If the only thing burning power is an ignored app (e.g. Resolve rendering) and no non-ignored app is busy,
         // suppress the alert so heavy intentional work doesn't spam.
-        let topOverall = snapshot.groups.first
+        let topOverall = snapshot.groups.max { $0.energyScore < $1.energyScore }
         let topIsIgnoredAndDominant: Bool
         if let topOverall, policy.isIgnored(topOverall.displayName),
            (nonIgnoredTop?.energyScore ?? 0) < policy.appEnergyScoreThreshold * 0.5 {

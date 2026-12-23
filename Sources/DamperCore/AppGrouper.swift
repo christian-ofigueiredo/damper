@@ -19,7 +19,13 @@ public struct AppEnergyGroup: Sendable, Codable {
     public let memoryBytes: UInt64
     public let sleepAssertionCount: Int
     public let energyScore: Double
+    /// CPU energy the kernel counted for these processes plus their share of the GPU. Never includes
+    /// screens or idle power (see `TelemetrySnapshot.baseWatts`).
     public let estimatedWatts: Double
+    public var cpuWatts: Double = 0
+    public var gpuWatts: Double = 0
+    /// True when part of `cpuWatts` is estimated from CPU time (system processes, without root).
+    public var wattsEstimated: Bool = false
     public let children: [ProcessMetrics]
 }
 
@@ -151,7 +157,6 @@ public enum AppGrouper {
     public static func group(
         processes: [ProcessMetrics],
         assertions: [PowerAssertionInfo],
-        totalDischargeWatts: Double,
         runningAppsByPID: [pid_t: (name: String, bundleID: String?, bundlePath: String?)] = [:]
     ) -> [AppEnergyGroup] {
         let ownUID = getuid()
@@ -276,7 +281,6 @@ public enum AppGrouper {
 
         var prelims: [Preliminary] = []
         prelims.reserveCapacity(buckets.count)
-        var totalScore = 0.0
 
         for (key, bucket) in buckets {
             let cpu = bucket.children.reduce(0.0) { $0 + $1.cpuPercent }
@@ -314,18 +318,17 @@ public enum AppGrouper {
                 for: bucket.displayName,
                 attributedClients: attributedClientsByHolderName[bucket.displayName] ?? []
             )
-            totalScore += score
             prelims.append(Preliminary(
                 key: key, bucket: bucket, cpu: cpu, gpu: gpu, wakeups: wakeups, intrWakeups: intrWakeups,
                 disk: disk, mem: mem, assertCount: assertCount, score: score, primaryPID: primaryPID, hint: hint
             ))
         }
 
-        let wattPool = max(totalDischargeWatts, 0.0)
         return prelims.map { p in
-            let estW = totalScore > 0.01 ? (p.score / totalScore) * wattPool : 0.0
+            let cpuW = p.bucket.children.reduce(0.0) { $0 + $1.cpuWatts }
+            let gpuW = p.bucket.children.reduce(0.0) { $0 + $1.gpuWatts }
             let sortedChildren = p.bucket.children.sorted {
-                ($0.cpuPercent + $0.gpuPercent) > ($1.cpuPercent + $1.gpuPercent)
+                ($0.cpuWatts + $0.gpuWatts, $0.cpuPercent) > ($1.cpuWatts + $1.gpuWatts, $1.cpuPercent)
             }
             return AppEnergyGroup(
                 id: p.key,
@@ -345,10 +348,13 @@ public enum AppGrouper {
                 memoryBytes: p.mem,
                 sleepAssertionCount: p.assertCount,
                 energyScore: p.score,
-                estimatedWatts: estW,
+                estimatedWatts: cpuW + gpuW,
+                cpuWatts: cpuW,
+                gpuWatts: gpuW,
+                wattsEstimated: p.bucket.children.contains { $0.wattsEstimated && $0.cpuWatts > 0 },
                 children: sortedChildren
             )
         }
-        .sorted { $0.energyScore > $1.energyScore }
+        .sorted { ($0.estimatedWatts, $0.energyScore) > ($1.estimatedWatts, $1.energyScore) }
     }
 }
