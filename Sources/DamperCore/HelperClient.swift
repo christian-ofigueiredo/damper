@@ -48,14 +48,29 @@ public final class DamperHelperClient: @unchecked Sendable {
     }
 
     public static func serviceStatus() -> HelperServiceStatus {
-        let svc = SMAppService.daemon(plistName: DamperHelperConstants.plistName)
-        switch svc.status {
+        resolve(SMAppService.daemon(plistName: DamperHelperConstants.plistName).status,
+                helperBundled: isHelperBundled(in: Bundle.main.bundleURL))
+    }
+
+    /// macOS answers `.notFound` both when the app carries no helper and when the helper was never
+    /// turned on, so the app's own files decide which of the two it is.
+    static func resolve(_ status: SMAppService.Status, helperBundled: Bool) -> HelperServiceStatus {
+        switch status {
         case .notRegistered: return .notRegistered
         case .enabled: return .enabled
         case .requiresApproval: return .requiresApproval
-        case .notFound: return .notFound
+        case .notFound: return helperBundled ? .notRegistered : .notFound
         @unknown default: return .notRegistered
         }
+    }
+
+    /// Whether the app at `appURL` carries the helper: its launchd plist and the program it names.
+    static func isHelperBundled(in appURL: URL) -> Bool {
+        let plist = appURL.appendingPathComponent("Contents/Library/LaunchDaemons/\(DamperHelperConstants.plistName)")
+        guard let data = try? Data(contentsOf: plist),
+              let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let program = job["BundleProgram"] as? String else { return false }
+        return FileManager.default.isExecutableFile(atPath: appURL.appendingPathComponent(program).path)
     }
 
     public static func register() throws -> HelperServiceStatus {
@@ -243,7 +258,7 @@ public final class DamperHelperClient: @unchecked Sendable {
             return (false, "Service '\(id)' is not on Damper's safe restart allowlist.")
         }
         if Self.isRunningInsideAppBundle && Self.serviceStatus() != .enabled {
-            return (false, "Deep System Helper is not enabled. Enable it in Damper Settings to restart system services.")
+            return (false, "The helper is off. Turn it on in Damper's Settings to restart system services.")
         }
 
         let conn = getOrCreateConnection()

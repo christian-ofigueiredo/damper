@@ -939,4 +939,25 @@ struct DamperCoreTests {
         #expect(spike.isResolved)
         #expect(spike.endedAt == nil)
     }
+
+    @Test("A helper that was never turned on reads as off, and as missing only when the app lacks its files")
+    func helperNeverRegisteredIsNotMissing() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("damper-helper-\(UUID().uuidString).app", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: app) }
+        let program = "Contents/Library/LaunchServices/\(DamperHelperConstants.machServiceName)"
+        let plist = app.appendingPathComponent("Contents/Library/LaunchDaemons/\(DamperHelperConstants.plistName)")
+        for folder in [plist, app.appendingPathComponent(program)] {
+            try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        #expect(!DamperHelperClient.isHelperBundled(in: app))
+        try PropertyListSerialization.data(fromPropertyList: ["BundleProgram": program], format: .xml, options: 0).write(to: plist)
+        #expect(!DamperHelperClient.isHelperBundled(in: app))
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: app.appendingPathComponent(program))
+        #expect(DamperHelperClient.isHelperBundled(in: app))
+
+        #expect(DamperHelperClient.resolve(.notFound, helperBundled: true) == .notRegistered)
+        #expect(DamperHelperClient.resolve(.notFound, helperBundled: false) == .notFound)
+        #expect(DamperHelperClient.resolve(.requiresApproval, helperBundled: true) == .requiresApproval)
+        #expect(DamperHelperClient.resolve(.enabled, helperBundled: true) == .enabled)
+    }
 }

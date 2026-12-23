@@ -612,14 +612,14 @@ final class DamperMonitorModel {
             if enabled {
                 helperStatus = try DamperHelperClient.register()
                 if helperStatus == .enabled {
-                    showBanner("Deep System Helper enabled.", isWarning: false, isError: false)
+                    showBanner("Helper on.", isWarning: false, isError: false)
                     worker?.updateConfig({ _ in }, reschedule: false, triggerImmediateFull: isPanelVisible)
                 }
             } else {
                 helperStatus = try DamperHelperClient.unregister()
                 helperActive = false
                 worker?.invalidateHelperConnection()
-                showBanner("Deep System Helper disabled — running in rootless mode.", isWarning: false, isError: false)
+                showBanner("Helper off.", isWarning: false, isError: false)
             }
         } catch {
             let current = DamperHelperClient.serviceStatus()
@@ -934,6 +934,7 @@ final class DamperMonitorModel {
     // MARK: - Deterministic Check Fixture (for Light/Dark 2x visual verification)
 
     func loadCheckFixture(expandedFirstApp: Bool = false) {
+        helperStatus = .notRegistered
         let now = Date()
         let batt = BatterySnapshot(
             timestamp: now, present: true, percent: 42,
