@@ -7,8 +7,8 @@
     <key>CFBundleName</key>
     <string>com.christianfigueiredo.damper.helper</string>
     <key>CFBundleVersion</key>
-    <string>7</string>
+    <string>8</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.5.4</string>
+    <string>0.6.0</string>
 </dict>
 </plist>

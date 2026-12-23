@@ -787,7 +787,7 @@ struct DamperCoreTests {
 
     @Test("Script names come from the arguments without ever showing options or inline code")
     func scriptNames() {
-        #expect(ProcessLabel.scriptName(in: ["node", "--max-old-space-size=4096", "/x/.bin/dj-claude-mcp"]) == "dj-claude-mcp")
+        #expect(ProcessLabel.scriptName(in: ["node", "--max-old-space-size=4096", "/x/.bin/music-server"]) == "music-server")
         #expect(ProcessLabel.scriptName(in: ["python3", "-I", "tool.py", "--token", "abc"]) == "tool.py")
         #expect(ProcessLabel.scriptName(in: ["bash", "-c", "curl -H secret"]) == nil)
         #expect(ProcessLabel.scriptName(in: ["zsh"]) == nil)

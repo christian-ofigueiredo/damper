@@ -2,7 +2,7 @@ import AppKit
 import CoreText
 import SwiftUI
 
-// The look Damper shares with Christian's other Mac apps: neutral grounds and tiles, ink at four strengths,
+// The look Damper shares with its sister apps: neutral grounds and tiles, ink at four strengths,
 // one red for what needs attention, slightly rounded keys with capital labels.
 
 enum Theme {

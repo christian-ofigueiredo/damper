@@ -20,7 +20,7 @@ public struct SafeRestartableService: Sendable, Codable, Identifiable {
 public enum DamperHelperConstants {
     public static let plistName = "com.christianfigueiredo.damper.helper.plist"
     public static let machServiceName = "com.christianfigueiredo.damper.helper"
-    public static let helperVersion = "0.5.4"
+    public static let helperVersion = "0.6.0"
 
     /// Default Team ID embedded in official releases; open-source builders can override via Info.plist (`DamperTeamID`).
     public static let defaultTeamID = "ZL7RKG6BKR"

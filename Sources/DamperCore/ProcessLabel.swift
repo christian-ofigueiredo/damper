@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Tells apart processes that share a name: `node` becomes `node · dj-claude-mcp`, and ten `claude`
+/// Tells apart processes that share a name: `node` becomes `node · music-server`, and ten `agent`
 /// become ten project folders. Reads only the user's own processes, and never shows the arguments
 /// themselves (they can hold tokens): just the file name of the script.
 public enum ProcessLabel {
