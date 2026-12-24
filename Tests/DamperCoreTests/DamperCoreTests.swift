@@ -970,7 +970,7 @@ struct DamperCoreTests {
             var last = PowerSeverity.calm
             for _ in 0..<times {
                 now += 10
-                last = meter.read(watts: watts, isOnBattery: battery, alertWatts: 18, highWatts: 30, memory: memory, isHot: hot, at: now)
+                last = meter.read(watts: watts, isOnBattery: battery, alertWatts: 18, highWatts: 30, mainsWatts: 60, memory: memory, isHot: hot, at: now)
             }
             return last
         }
@@ -985,7 +985,7 @@ struct DamperCoreTests {
         #expect(read(20) == .elevated)
         #expect(read(10, times: 4) == .calm)
 
-        #expect(read(40, times: 9, battery: false) == .calm) // plugged in, the battery's limits do not count
+        #expect(read(59, times: 9, battery: false) == .calm) // plugged in, the battery's limits do not count
         #expect(read(60, times: 4, battery: false) == .elevated)
         #expect(read(200, times: 9, battery: false) == .elevated)
         #expect(read(30, times: 4, battery: false) == .calm)
