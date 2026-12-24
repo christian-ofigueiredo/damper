@@ -3,31 +3,31 @@ import DamperCore
 import SwiftUI
 
 /// The app icon's spring at menu bar size (App Icons - Design.sketch, page Menu Bar, "Damper calm",
-/// "pressed" and "at the stop"): the harder the Mac draws, the further the spring is pressed down.
-/// The base stays still. All three states have the same corners, so one can turn into another.
+/// "pressed" and "at the stop"): the harder the Mac draws, the further the spring is pressed together.
+/// Both ends move, so its middle stays on the middle of the digits beside it. All three states have the same corners, so one can turn into another.
 struct SpringGlyph: Equatable {
     /// x, y (down) and radius of every corner, four to a part: terminal, top, three coils, bottom.
     private var corners: [SIMD3<Double>]
 
     init(_ severity: PowerSeverity) {
         corners = switch severity {
-        case .calm: Self.spring(terminal: 1.5, topEnd: (4.75, 5.85), coils: [(6.768, 5.832), (9.418, 8.482), (12.068, 11.133)],
-                                coil: 1.65, bottom: (14.8, 13.7))
-        case .elevated: Self.spring(terminal: 4, topEnd: (7.25, 8.35), coils: [(8.817, 7.883), (10.867, 9.932), (12.917, 11.982)],
-                                    coil: 1.5, bottom: (15.05, 13.95))
-        case .high: Self.spring(terminal: 6, topEnd: (8.9, 9.85), coils: [(10.279, 9.471), (11.929, 11.121), (13.579, 12.771)],
-                                coil: 1.15, bottom: (15.3, 14.35))
+        case .calm: Self.spring(terminal: 1, topEnd: (4.25, 5.35), coils: [(6.268, 5.332), (8.918, 7.982), (11.568, 10.633)],
+                                coil: 1.65, bottom: (14.3, 13.2), base: 16)
+        case .elevated: Self.spring(terminal: 2.5, topEnd: (5.75, 6.85), coils: [(7.317, 6.383), (9.367, 8.432), (11.417, 10.482)],
+                                    coil: 1.5, bottom: (13.55, 12.45), base: 15)
+        case .high: Self.spring(terminal: 3.5, topEnd: (6.4, 7.35), coils: [(7.779, 6.971), (9.429, 8.621), (11.079, 10.271)],
+                                coil: 1.15, bottom: (12.8, 11.85), base: 14)
         }
     }
 
     private static func spring(terminal y: Double, topEnd: (right: Double, left: Double), coils: [(left: Double, right: Double)],
-                               coil thickness: Double, bottom: (left: Double, right: Double)) -> [SIMD3<Double>] {
+                               coil thickness: Double, bottom: (left: Double, right: Double), base: Double) -> [SIMD3<Double>] {
         var all: [SIMD3<Double>] = [[7, y, 0.7], [11, y, 0.7], [11, y + 2.5, 0.7], [7, y + 2.5, 0.7],
                                     [4, y + 1.5, 1.6], [14, y + 1.5, 1.6], [14, topEnd.right, 0.45], [4, topEnd.left, 0.45]]
         for c in coils {
             all += [[4.75, c.left, 0.45], [13.25, c.right, 0.45], [13.25, c.right + thickness, 0.45], [4.75, c.left + thickness, 0.45]]
         }
-        return all + [[4, bottom.left, 0.45], [14, bottom.right, 0.45], [14, 16.5, 1.6], [4, 16.5, 1.6]]
+        return all + [[4, bottom.left, 0.45], [14, bottom.right, 0.45], [14, base, 1.6], [4, base, 1.6]]
     }
 
     /// The spring part of the way (0 … 1) to another state.
