@@ -960,4 +960,23 @@ struct DamperCoreTests {
         #expect(DamperHelperClient.resolve(.requiresApproval, helperBundled: true) == .requiresApproval)
         #expect(DamperHelperClient.resolve(.enabled, helperBundled: true) == .enabled)
     }
+
+    @Test("The menu bar's severity does not bounce when the draw sits on a limit")
+    func severityHasSlack() {
+        var meter = SeverityMeter()
+        func read(_ watts: Double?, memory: MemoryPressureLevel = .normal, hot: Bool = false, spike: Bool = false) -> PowerSeverity {
+            meter.read(batteryWatts: watts, alertWatts: 18, highWatts: 30, hasSpike: spike, memory: memory, isHot: hot)
+        }
+        #expect([17.9, 18.1, 17.9, 18.1, 16.3].map { read($0) } == [.calm, .elevated, .elevated, .elevated, .elevated])
+        #expect(read(16.1) == .calm)
+        #expect(read(17.9) == .calm)
+        #expect([30, 29.8, 27.1, 26.9, 29.9].map { read($0) } == [.high, .high, .high, .elevated, .elevated])
+        #expect(read(nil) == .calm) // plugged in
+        #expect(read(17) == .calm) // and the slack does not outlive it
+        #expect(read(28, hot: true) == .high)
+        #expect(read(28) == .elevated) // heat alone does not hold the high limit
+        #expect(read(nil, memory: .critical) == .high)
+        #expect(read(nil, memory: .warning) == .elevated)
+        #expect(read(nil, spike: true) == .elevated)
+    }
 }

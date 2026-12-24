@@ -5,8 +5,7 @@ import SwiftUI
 @MainActor
 final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
-    private var statusIcons: [PowerSeverity: NSImage] = [:]
-    private var lastStatusSeverity: PowerSeverity?
+    private var spring: SpringIcon?
     private var lastStatusTitle: String?
     private var menuPanel: GlassMenuPanel?
     private var window: NSWindow?
@@ -64,19 +63,6 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     // MARK: - Status Item (Left click = Glass Panel, Right click = Quick Menu)
 
     private func setupStatusItem() {
-        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-        let mapping: [(PowerSeverity, String)] = [
-            (.calm, "bolt.batteryblock"),
-            (.elevated, "bolt.batteryblock.fill"),
-            (.high, "flame.fill"),
-        ]
-        for (sev, name) in mapping {
-            if let img = NSImage(systemSymbolName: name, accessibilityDescription: "Damper")?.withSymbolConfiguration(cfg) {
-                img.isTemplate = true
-                statusIcons[sev] = img
-            }
-        }
-
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "com.christianfigueiredo.damper.statusitem"
         item.isVisible = true
@@ -87,10 +73,9 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             button.imagePosition = .imageLeading
             button.contentTintColor = nil
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            button.image = statusIcons[.calm]
+            spring = SpringIcon(button: button, severity: .calm)
             button.toolTip = "Damper — Left click for live power & processes, right click for menu"
         }
-        lastStatusSeverity = .calm
         lastStatusTitle = ""
         statusItem = item
     }
@@ -196,12 +181,9 @@ final class DamperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         // On macOS 26/27 Liquid Glass menu bars in Light Mode over dark apps/wallpapers, custom tint
         // colors or attributed foreground colors break template vibrancy and render solid black,
         // and alternating attributedTitle <-> title across ticks causes status item layout glitches.
-        // Pure template SF Symbols (`isTemplate = true`, `contentTintColor = nil`) + plain `button.title`
+        // A pure template image (`isTemplate = true`, `contentTintColor = nil`) + plain `button.title`
         // inherit live menu bar vibrancy cleanly in every appearance and on every display.
-        if lastStatusSeverity != model.menuBarSeverity {
-            button.image = statusIcons[model.menuBarSeverity] ?? statusIcons[.calm]
-            lastStatusSeverity = model.menuBarSeverity
-        }
+        spring?.show(model.menuBarSeverity)
 
         let labelText: String
         switch settings.menuBarStyle {

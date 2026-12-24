@@ -4,12 +4,6 @@ import Foundation
 import Observation
 @preconcurrency import UserNotifications
 
-enum PowerSeverity: Equatable, Sendable {
-    case calm
-    case elevated
-    case high
-}
-
 enum PopoverTab: String, CaseIterable, Identifiable {
     case now = "Now"
     case memory = "Memory"
@@ -110,6 +104,7 @@ final class TelemetryWorker: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var sleepObservers: [NSObjectProtocol] = []
     private var tickCounter: Int = 0
+    private var severityMeter = SeverityMeter()
     private var lastMemoryPressureAlertAt: Date?
     private var lastSpikeAlertAt: [String: Date] = [:]
     private let onUpdate: @Sendable (WorkerTickOutput) -> Void
@@ -342,19 +337,11 @@ final class TelemetryWorker: @unchecked Sendable {
             }
 
             let onBattery = snap.battery.isOnBattery
-            let severity: PowerSeverity
-            let thermalHot = (snap.thermalState == "Serious" || snap.thermalState == "Critical")
-            if thermalHot
-                || snap.memory.pressureLevel == .critical
-                || (onBattery && snap.battery.dischargeWatts >= cfg.highAlertWatts) {
-                severity = .high
-            } else if currentSpike != nil
-                || snap.memory.pressureLevel == .warning
-                || (onBattery && snap.battery.dischargeWatts >= cfg.batteryAlertWatts) {
-                severity = .elevated
-            } else {
-                severity = .calm
-            }
+            let severity = severityMeter.read(
+                batteryWatts: onBattery ? snap.battery.dischargeWatts : nil,
+                alertWatts: cfg.batteryAlertWatts, highWatts: cfg.highAlertWatts,
+                hasSpike: currentSpike != nil, memory: snap.memory.pressureLevel,
+                isHot: snap.thermalState == "Serious" || snap.thermalState == "Critical")
 
             let displayWatts = onBattery ? snap.battery.dischargeWatts : snap.totalPowerWatts
             let wattsText = displayWatts >= 10 ? String(format: "%.0f W", displayWatts) : String(format: "%.1f W", displayWatts)
