@@ -429,7 +429,7 @@ enum CLI {
             if let end = s.endedAt {
                 dur = String(format: "%.0fs", end.timeIntervalSince(s.startedAt))
             } else {
-                dur = "ongoing"
+                dur = s.isResolved ? "end not recorded" : "ongoing"
             }
             print(String(format: "  #%lld  %@ (%@) · peak %.1f W (avg %.1f W) · culprit: %@ — %@",
                          s.id, start, dur, s.peakWatts, s.avgWatts, s.culpritName, s.reason))

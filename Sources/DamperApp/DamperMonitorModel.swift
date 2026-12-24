@@ -338,10 +338,9 @@ final class TelemetryWorker: @unchecked Sendable {
 
             let onBattery = snap.battery.isOnBattery
             let severity = severityMeter.read(
-                batteryWatts: onBattery ? snap.battery.dischargeWatts : nil,
-                alertWatts: cfg.batteryAlertWatts, highWatts: cfg.highAlertWatts,
-                hasSpike: currentSpike != nil, memory: snap.memory.pressureLevel,
-                isHot: snap.thermalState == "Serious" || snap.thermalState == "Critical")
+                watts: onBattery ? snap.battery.dischargeWatts : snap.totalPowerWatts, isOnBattery: onBattery,
+                alertWatts: cfg.batteryAlertWatts, highWatts: cfg.highAlertWatts, memory: snap.memory.pressureLevel,
+                isHot: snap.thermalState == "Serious" || snap.thermalState == "Critical", at: snap.timestamp)
 
             let displayWatts = onBattery ? snap.battery.dischargeWatts : snap.totalPowerWatts
             let wattsText = displayWatts >= 10 ? String(format: "%.0f W", displayWatts) : String(format: "%.1f W", displayWatts)

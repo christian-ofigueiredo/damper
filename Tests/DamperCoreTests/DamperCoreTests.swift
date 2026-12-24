@@ -961,22 +961,39 @@ struct DamperCoreTests {
         #expect(DamperHelperClient.resolve(.enabled, helperBundled: true) == .enabled)
     }
 
-    @Test("The menu bar's severity does not bounce when the draw sits on a limit")
-    func severityHasSlack() {
+    @Test("The menu bar follows a draw that lasts, and does not bounce when it sits on a limit")
+    func severityFollowsTheDraw() {
         var meter = SeverityMeter()
-        func read(_ watts: Double?, memory: MemoryPressureLevel = .normal, hot: Bool = false, spike: Bool = false) -> PowerSeverity {
-            meter.read(batteryWatts: watts, alertWatts: 18, highWatts: 30, hasSpike: spike, memory: memory, isHot: hot)
+        var now = Date(timeIntervalSince1970: 0)
+        // One reading every ten seconds, as in the background.
+        func read(_ watts: Double, times: Int = 1, battery: Bool = true, memory: MemoryPressureLevel = .normal, hot: Bool = false) -> PowerSeverity {
+            var last = PowerSeverity.calm
+            for _ in 0..<times {
+                now += 10
+                last = meter.read(watts: watts, isOnBattery: battery, alertWatts: 18, highWatts: 30, memory: memory, isHot: hot, at: now)
+            }
+            return last
         }
-        #expect([17.9, 18.1, 17.9, 18.1, 16.3].map { read($0) } == [.calm, .elevated, .elevated, .elevated, .elevated])
-        #expect(read(16.1) == .calm)
-        #expect(read(17.9) == .calm)
-        #expect([30, 29.8, 27.1, 26.9, 29.9].map { read($0) } == [.high, .high, .high, .elevated, .elevated])
-        #expect(read(nil) == .calm) // plugged in
-        #expect(read(17) == .calm) // and the slack does not outlive it
-        #expect(read(28, hot: true) == .high)
-        #expect(read(28) == .elevated) // heat alone does not hold the high limit
-        #expect(read(nil, memory: .critical) == .high)
-        #expect(read(nil, memory: .warning) == .elevated)
-        #expect(read(nil, spike: true) == .elevated)
+        #expect(read(19, times: 3) == .calm) // not long enough yet
+        #expect(read(17) == .calm)
+        #expect(read(19, times: 3) == .calm) // and the wait starts again
+        #expect(read(19) == .elevated)
+        #expect(read(16.3, times: 9) == .elevated) // under the limit, but within its slack
+        #expect(read(31, times: 4) == .high)
+        #expect(read(28, times: 9) == .high)
+        #expect(read(20, times: 3) == .high)
+        #expect(read(20) == .elevated)
+        #expect(read(10, times: 4) == .calm)
+
+        #expect(read(40, times: 9, battery: false) == .calm) // plugged in, the battery's limits do not count
+        #expect(read(60, times: 4, battery: false) == .elevated)
+        #expect(read(200, times: 9, battery: false) == .elevated)
+        #expect(read(30, times: 4, battery: false) == .calm)
+
+        // Memory and heat are the system's own verdicts and count at once.
+        #expect(read(30, battery: false, memory: .warning) == .elevated)
+        #expect(read(30, battery: false, memory: .critical) == .high)
+        #expect(read(30, battery: false, hot: true) == .high)
+        #expect(read(30, battery: false) == .calm)
     }
 }
