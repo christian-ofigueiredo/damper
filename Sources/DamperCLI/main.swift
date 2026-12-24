@@ -2,7 +2,7 @@ import DamperCore
 import Foundation
 
 enum CLI {
-    static let version = "0.6.3"
+    static let version = "0.6.4"
 
     static func run() -> Int32 {
         let rawArgs = Array(CommandLine.arguments.dropFirst())

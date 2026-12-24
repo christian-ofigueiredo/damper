@@ -82,8 +82,8 @@ cat > "$STAGE/Contents/Info.plist" <<PL
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>11</string>
-<key>CFBundleShortVersionString</key><string>0.6.3</string>
+<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleShortVersionString</key><string>0.6.4</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
@@ -111,7 +111,7 @@ if (( INSTALL )) && (( ! CHECK )); then
     mv "$STAGE" "/Applications/Damper.app"
     mkdir -p "$HOME/.local/bin"
     ln -sf "/Applications/Damper.app/Contents/Helpers/damper" "$HOME/.local/bin/damper"
-    echo "Installed /Applications/Damper.app (v0.6.3) and linked ~/.local/bin/damper"
+    echo "Installed /Applications/Damper.app (v0.6.4) and linked ~/.local/bin/damper"
 else
     echo "Built $STAGE"
 fi
