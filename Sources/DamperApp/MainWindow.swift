@@ -575,7 +575,7 @@ private struct SettingsPage: View {
         HStack(spacing: 8) {
             TextField("", text: $newApp, prompt: Text("App name").foregroundStyle(Theme.tertiary))
                 .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.primary)
-                .padding(.horizontal, 12).frame(height: 30).box(8, Theme.well)
+                .offset(y: -0.5).padding(.horizontal, 12).frame(height: 30).box(8, Theme.well)
                 .onSubmit { add(newApp) }
             Button("Add") { add(newApp) }.buttonStyle(Key(height: 30))
                 .disabled(newApp.trimmingCharacters(in: .whitespaces).isEmpty)

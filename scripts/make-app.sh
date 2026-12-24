@@ -39,6 +39,10 @@ mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Helpers" "$STAGE/Contents/Reso
 
 cp .build/release/DamperApp "$STAGE/Contents/MacOS/Damper"
 cp .build/release/damper "$STAGE/Contents/Helpers/damper"
+# The icon: an Icon Composer file, compiled into Assets.car with an AppIcon.icns for older systems.
+xcrun actool Resources/AppIcon.icon --compile "$STAGE/Contents/Resources" --platform macosx \
+    --minimum-deployment-target 15.0 --app-icon AppIcon \
+    --output-partial-info-plist "$(mktemp -t damper-icon)" >/dev/null
 
 if (( ! CHECK )); then
     mkdir -p "$STAGE/Contents/Library/LaunchServices" "$STAGE/Contents/Library/LaunchDaemons"
@@ -75,6 +79,8 @@ cat > "$STAGE/Contents/Info.plist" <<PL
 <key>CFBundleName</key><string>$NAME</string>
 <key>CFBundleDisplayName</key><string>$NAME</string>
 <key>CFBundleExecutable</key><string>Damper</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>9</string>
 <key>CFBundleShortVersionString</key><string>0.6.1</string>

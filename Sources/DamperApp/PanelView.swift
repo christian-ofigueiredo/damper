@@ -92,7 +92,7 @@ struct PanelView: View {
             HStack {
                 Text(title).text(13).capsCentred(13)
                 Spacer()
-                if let shortcut { Text(shortcut).text(12, .regular, Theme.secondary).capsCentred(12) }
+                if let shortcut { Text(shortcut).text(12, .regular, Theme.secondary).offset(y: 0.95) } // on the words' baseline
             }
             .padding(.horizontal, 12)
             .frame(height: 28)

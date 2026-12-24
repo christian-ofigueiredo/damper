@@ -1,0 +1,74 @@
+{
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.62500,-0.13000,-0.09000,1.00000"
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "automatic-gradient": "extended-srgb:0.07451,0.07451,0.07843,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "damper-light.svg",
+          "name": "damper-light",
+          "hidden-specializations": [
+            {
+              "appearance": "dark",
+              "value": true
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      },
+      "name": "Light glyph"
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "damper-dark.svg",
+          "name": "damper-dark",
+          "hidden-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "dark",
+              "value": false
+            }
+          ],
+          "fill": {
+            "solid": "extended-srgb:0.99813,-0.47772,-0.36299,1.00000"
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      },
+      "name": "Dark glyph"
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
